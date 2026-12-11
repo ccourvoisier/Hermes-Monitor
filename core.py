@@ -94,7 +94,7 @@ def health(port):
             return "ok" if c.getresponse().status==200 else "error"
         finally: c.close()
     except (OSError,ValueError,http.client.HTTPException): return "unreachable"
-def snapshot(root=HOME, proxy_port=8000):
+def snapshot(root=HOME, proxy_port=0):
     root=Path(root)
     dirs=profile_dirs(root)
     default_status, default_rt=gateway(root)

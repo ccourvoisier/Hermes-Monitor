@@ -10,10 +10,10 @@ cd Hermes-Monitor
 ~~~
 Choisir un dossier définitif avant le clone. Le script crée un environnement virtuel .venv et installe les dépendances. Aucun droit administrateur nécessaire. Pour démarrer le widget à chaque ouverture de session, exécuter .\autostart.bat. Pour désactiver, supprimer le raccourci Hermes Monitor.lnk dans shell:startup.
 
-Dans Paramètres, vérifier le répertoire Hermes (par défaut %USERPROFILE%\.hermes, ou HERMES_HOME) et le port COSMA (8000, ou 0 si inutilisé).
+Dans Paramètres, vérifier le répertoire Hermes (par défaut %USERPROFILE%\.hermes, ou HERMES_HOME) et le port du service HTTP local à surveiller (0 par défaut : désactivé ; endpoint /health).
 
 ## VM
-Cloner le même dépôt sous le compte Windows qui exécute Hermes. Exécuter install.bat puis configure-collector.bat. Saisir l'adresse IP privée de la VM, le port 8765, le répertoire Hermes et le port COSMA. Copier l'URL HTTPS, le token et l'empreinte TLS affichés dans les paramètres du widget sur le PC principal.
+Cloner le même dépôt sous le compte Windows qui exécute Hermes. Exécuter install.bat puis configure-collector.bat. Saisir l'adresse IP privée de la VM, le port 8765, le répertoire Hermes et, si nécessaire, le port d’un service HTTP local exposant /health (0 pour désactiver). Copier l'URL HTTPS, le token et l'empreinte TLS affichés dans les paramètres du widget sur le PC principal.
 Le script crée la tâche Windows HermesMonitorCollector au logon sous ce compte et la démarre immédiatement. Il faut une session ouverte.
 Si nécessaire, limiter le pare-feu depuis PowerShell administrateur sur la VM :
 ~~~powershell
@@ -34,7 +34,7 @@ if ($LASTEXITCODE -eq 0) { Start-ScheduledTask -TaskName HermesMonitorCollector 
 Si le script échoue, lire l'erreur et corriger avant de relancer. Le PC n'exécute aucune commande distante.
 
 ## Sécurité et limites
-- Loopback par défaut. Pour accès distant, utiliser une IP privée. TLS avec certificat auto-signé épinglé, authentification par token ; transférer l'empreinte par canal de confiance. Jamais de clé COSMA/Hermes requise.
+- Loopback par défaut. Pour accès distant, utiliser une IP privée. TLS avec certificat auto-signé épinglé, authentification par token ; transférer l'empreinte par canal de confiance. Aucune clé API Hermes requise.
 - Le token et la clé TLS sont des fichiers du profil Windows dans %LOCALAPPDATA%\HermesMonitor. Protéger ce compte et ne jamais partager ces fichiers.
 - Aucun accès aux prompts, fichiers de sortie, logs détaillés, bases de sessions, clés API ou commandes distantes.
 - La santé du gateway est estimée via fichiers runtime et processus locaux ; certaines versions produiront des statuts inconnus. Un gateway vivant ne garantit pas la disponibilité du modèle.

@@ -17,7 +17,7 @@ def setup():
     socket.inet_aton(bind)
     port=int(input("Port [8765]: ").strip() or cfg.get("port",8765))
     root=input("Hermes home ["+str(HOME)+"]: ").strip() or cfg.get("home",str(HOME))
-    proxy=int(input("COSMA health port (0 disables) [8000]: ").strip() or cfg.get("proxy_port",8000))
+    proxy=int(input("Optional local HTTP /health port (0 disables) [0]: ").strip() or cfg.get("proxy_port",0))
     if not CERT.exists() or not KEY.exists():
         key=rsa.generate_private_key(public_exponent=65537,key_size=2048)
         name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,"Hermes Monitor "+socket.gethostname())])
@@ -45,7 +45,7 @@ def serve():
     lock=threading.Lock()
     def refresh():
         while True:
-            try: value=snapshot(Path(cfg["home"]),cfg.get("proxy_port",8000))
+            try: value=snapshot(Path(cfg["home"]),cfg.get("proxy_port",0))
             except Exception: value={}
             with lock: cache.clear(); cache.update(value)
             time.sleep(20)

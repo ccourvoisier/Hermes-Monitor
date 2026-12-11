@@ -1,4 +1,4 @@
-# Hermes Monitor v0.3.1
+# Hermes Monitor v0.3.2
 
 Widget Windows de supervision Hermes, local et distant, en Python. Aucun installateur EXE, aucune inférence IA.
 
@@ -12,7 +12,7 @@ launch.bat
 ```
 
 - Trois modes, dimensions mini, transparence, position et notifications.
-- Découverte des profils, gateway, crons, santé COSMA, CPU/RAM.
+- Découverte des profils, gateway, crons, contrôle HTTP local optionnel, CPU/RAM.
 - Collecteur distant HTTPS avec token et empreinte TLS.
 - Mise à jour Git depuis le widget, avec redémarrage après confirmation.
 - Option de démarrage automatique : autostart.bat.

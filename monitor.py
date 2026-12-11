@@ -14,7 +14,7 @@ BG="#151b25"; PANEL="#222c39"; FG="#e7edf5"; MUTED="#a2afbf"
 COL={"ok":"#69d99a","active":"#f4c76a","error":"#ff7777","unknown":"#a2afbf"}
 CONFIG=DATA/"settings.json"
 DEFAULT=dict(mode="compact",position="+40+40",mini_width=420,mini_height=48,opacity=1.0,
-             always_on_top=True,interval=30,local=True,home=str(HOME),proxy_port=8000,hosts=[],notifications=True)
+             always_on_top=True,interval=30,local=True,home=str(HOME),proxy_port=0,hosts=[],notifications=True)
 def release():
     return git_check()
 def fetch_all(cfg):
@@ -138,7 +138,7 @@ class App:
             d=record["data"]; h=tree.insert("","end",text=host+" · "+d["host"],values=("Connecté",f'CPU {d["cpu"]}% · RAM {d["ram"]}%',f'Sessions {d["sessions"]}') if mode=="detail" else ("Connecté",),open=True)
             if not d["hermes_found"]:tree.insert(h,"end",text="Aucun profil détecté",tags=("unknown",))
             proxy=d.get("proxy","unknown")
-            if proxy!="disabled":tree.insert(h,"end",text="Proxy COSMA",values=(proxy,),tags=("ok" if proxy=="ok" else "error",))
+            if proxy!="disabled":tree.insert(h,"end",text="Service HTTP local",values=(proxy,),tags=("ok" if proxy=="ok" else "error",))
             for a in d["agents"]:
                 jobs=a["jobs"];level=a["level"]
                 v=a["gateway"]+(" (partagé)" if a["shared"] else "")
@@ -185,7 +185,7 @@ class App:
             if "error" in record:
                 current[host]="Hôte inaccessible";continue
             d=record["data"]
-            if d.get("proxy") in ("error","unreachable"):current[host+"/COSMA"]="Proxy inaccessible"
+            if d.get("proxy") in ("error","unreachable"):current[host+"/HTTP"]="Service HTTP local inaccessible"
             for a in d["agents"]:
                 if a["level"]=="error":current[host+"/"+a["name"]]="Erreur gateway ou cron"
         for k,v in current.items():
@@ -225,7 +225,7 @@ class App:
         win=tk.Toplevel(self.root);win.title("Paramètres Hermes Monitor");win.geometry("660x600");win.attributes("-topmost",True)
         frame=ttk.Frame(win,padding=12);frame.pack(fill="both",expand=True)
         vars={}
-        fields=[("home","Répertoire Hermes local"),("proxy_port","Port COSMA (0 = désactivé)"),("interval","Fréquence en secondes"),("mini_width","Largeur hyperréduite"),("mini_height","Hauteur hyperréduite"),("opacity","Opacité (0.4 à 1)")]
+        fields=[("home","Répertoire Hermes local"),("proxy_port","Port HTTP /health (0 = désactivé)"),("interval","Fréquence en secondes"),("mini_width","Largeur hyperréduite"),("mini_height","Hauteur hyperréduite"),("opacity","Opacité (0.4 à 1)")]
         for i,(key,title) in enumerate(fields):
             ttk.Label(frame,text=title).grid(row=i,column=0,sticky="w",pady=3)
             v=tk.StringVar(value=str(self.cfg[key]));vars[key]=v;ttk.Entry(frame,textvariable=v).grid(row=i,column=1,sticky="ew",pady=3)
