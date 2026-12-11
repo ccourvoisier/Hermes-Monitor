@@ -45,5 +45,8 @@ Si le script échoue, lire l'erreur et corriger avant de relancer. Le PC n'exéc
 ## Désinstallation
 Quitter le widget via l'icône de notification. Sur la VM, arrêter puis supprimer la tâche HermesMonitorCollector. Supprimer le raccourci de démarrage automatique puis le dossier Git. Les paramètres restent conservés dans %LOCALAPPDATA%\HermesMonitor.
 
-## Interface v0.4.0 (PySide6)
+## Interface v0.4.1 (PySide6)
 Trois modes : hyperréduit (150 × 24 px par défaut, quatre compteurs colorés), bandeau texte et panneau permanent avec cartes filtrables. Les zéros sont grisés ; le point indique l'état des hôtes/collecte. Une activité non observable et les agents d'un hôte hors ligne sont classés Attention. Les dernières données sont conservées en mémoire pendant la session du widget, signalées obsolètes. Les paramètres graphiques sont configurables. Survol optionnel, clic pour filtrer, retour automatique optionnel. L'historique persistant et la détection de durée d'exécution ne sont pas inclus dans cette version.
+
+## Diagnostic de démarrage
+Si le widget ne s'affiche pas, exécuter `debug.bat` dans le dossier du dépôt. La console affiche les erreurs Python, contrairement à `launch.bat` qui lance pythonw.exe.

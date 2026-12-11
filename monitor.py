@@ -152,8 +152,8 @@ class Monitor(QWidget):
             item=self.layout_root.takeAt(0)
             if item.widget():item.widget().hide();item.widget().deleteLater()
     def render(self):
-        scroll_pos=self.scroll.verticalScrollBar().value() if getattr(self,"scroll",None) is not None else 0
-        self.scroll=None;self.clear()
+        scroll_pos=self.agent_scroll.verticalScrollBar().value() if getattr(self,"agent_scroll",None) is not None else 0
+        self.agent_scroll=None;self.clear()
         items=rows(self.records,self.cache);nums=counts(items)
         expected=int(bool(self.cfg["local"]))+len(self.cfg["hosts"])
         health=health_state(self.records,expected);connected=sum("data" in r for r in self.records.values())
@@ -202,7 +202,7 @@ class Monitor(QWidget):
         if self.filter!="all" or self.host_filter!="all":
             head.addWidget(button("Tous",self.clear_filters))
         l.addLayout(head)
-        scroll=QScrollArea();scroll.setWidgetResizable(True);self.scroll=scroll
+        scroll=QScrollArea();scroll.setWidgetResizable(True);self.agent_scroll=scroll
         body=QWidget();bl=QVBoxLayout(body);bl.setContentsMargins(0,0,0,0);bl.setSpacing(5)
         shown=[r for r in items if (self.filter=="all" or r["level"]==self.filter) and (self.host_filter=="all" or r["host"]==self.host_filter)]
         for r in shown:
@@ -221,7 +221,7 @@ class Monitor(QWidget):
             bl.addWidget(card)
         if not shown:bl.addWidget(label("Aucun agent correspondant." if self.records else "Collecte en cours…",True))
         bl.addStretch();scroll.setWidget(body);l.addWidget(scroll,1)
-        QTimer.singleShot(0,lambda s=scroll,p=scroll_pos:s.verticalScrollBar().setValue(p) if self.scroll is s else None)
+        QTimer.singleShot(0,lambda s=scroll,p=scroll_pos:s.verticalScrollBar().setValue(p) if self.agent_scroll is s else None)
         l.addWidget(label("● Dernier contrôle "+self.last+" · "+str(connected)+"/"+str(expected)+" hôtes",color=COLORS[health]))
         self.setFixedSize(460,620)
     def clear_filters(self):
