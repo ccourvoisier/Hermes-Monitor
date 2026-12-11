@@ -87,7 +87,7 @@ class Monitor(QWidget):
         m=re.fullmatch(r"([+-]\d+)([+-]\d+)",str(self.cfg["position"]))
         if m:self.move(int(m[1]),int(m[2]))
         self.tray=QSystemTrayIcon(icon(),self);self.tray.setToolTip("Hermes Monitor "+VERSION)
-        menu=QMenu()
+        menu=QMenu(self)
         menu.addAction("Afficher / masquer",self.toggle_visibility)
         for k,t in (("hyper","Hyperréduit"),("normal","Bandeau texte"),("panel","Panneau permanent")):
             menu.addAction(t,lambda k=k:self.set_mode(k))
