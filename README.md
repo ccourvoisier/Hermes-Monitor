@@ -1,8 +1,20 @@
-# Hermes Monitor v0.3.0
-Windows desktop widget and independent read-only monitoring collector for Hermes Agent on local PCs and remote VMs.
-- Three modes, adjustable mini dimensions, transparency, position, topmost, Windows tray notifications.
-- Profile discovery, gateway liveness, cron jobs, last/next run, overdue jobs, activity when available, COSMA health, CPU/RAM.
-- HTTPS remote collection with certificate pinning and bearer authentication.
-- GitHub Releases update checks. No AI inference or remote commands.
+# Hermes Monitor v0.3.1
 
-Download HermesMonitor-Setup.exe from [Releases](https://github.com/ccourvoisier/Hermes-Monitor/releases) after the build succeeds. Alternatively use Install.ps1 from the source ZIP. See [INSTALL.md](INSTALL.md). Initial implementation requires validation against your installed Hermes version.
+Widget Windows de supervision Hermes, local et distant, en Python. Aucun installateur EXE, aucune inférence IA.
+
+Prérequis : Git et Python 3.11–3.13 (avec Tkinter).
+ 
+```bat
+git clone https://github.com/ccourvoisier/Hermes-Monitor.git
+cd Hermes-Monitor
+install.bat
+launch.bat
+```
+
+- Trois modes, dimensions mini, transparence, position et notifications.
+- Découverte des profils, gateway, crons, santé COSMA, CPU/RAM.
+- Collecteur distant HTTPS avec token et empreinte TLS.
+- Mise à jour Git depuis le widget, avec redémarrage après confirmation.
+- Option de démarrage automatique : autostart.bat.
+
+[Documentation complète](INSTALL.md). Les anciennes releases EXE éventuelles sont historiques et ne sont plus le canal de mise à jour.

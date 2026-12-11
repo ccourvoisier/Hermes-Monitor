@@ -1,7 +1,8 @@
 """Windows desktop monitor. All polling and release checks run off the UI thread."""
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
-import threading, queue, webbrowser, json, urllib.request, time
+import threading, queue, json, time, subprocess, sys, os
+from updater import check_update as git_check
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image, ImageDraw
@@ -14,15 +15,8 @@ COL={"ok":"#69d99a","active":"#f4c76a","error":"#ff7777","unknown":"#a2afbf"}
 CONFIG=DATA/"settings.json"
 DEFAULT=dict(mode="compact",position="+40+40",mini_width=420,mini_height=48,opacity=1.0,
              always_on_top=True,interval=30,local=True,home=str(HOME),proxy_port=8000,hosts=[],notifications=True)
-def version_tuple(s):
-    return tuple(int(x) for x in s.lstrip("v").split("."))
 def release():
-    request=urllib.request.Request("https://api.github.com/repos/"+REPO+"/releases/latest",
-                                  headers={"User-Agent":"Hermes-Monitor/"+VERSION,"Accept":"application/vnd.github+json"})
-    with urllib.request.urlopen(request,timeout=8) as response:
-        data=json.load(response)
-    if version_tuple(data["tag_name"])<=version_tuple(VERSION): return None
-    return data["tag_name"], "https://github.com/"+REPO+"/releases/latest"
+    return git_check()
 def fetch_all(cfg):
     calls={}
     if cfg["local"]: calls["LOCAL"]=lambda:snapshot(Path(cfg["home"]),cfg["proxy_port"])
@@ -122,7 +116,7 @@ class App:
             self.label(stats,f"● {counts[k]} {caption}",COL[k],10).pack(side="left",padx=6)
         self.label(stats,f"{offline} hôte(s) hors ligne",COL["error"] if offline else MUTED,9).pack(side="right")
         if self.update:
-            self.button(outer,"Nouvelle version "+self.update[0]+" — Télécharger",self.open_update).pack(fill="x",pady=2)
+            self.button(outer,"Nouvelle version "+self.update[0]+" — Mettre à jour",self.open_update).pack(fill="x",pady=2)
         body=tk.Frame(outer,bg=BG);body.pack(fill="both",expand=True)
         style=ttk.Style(self.root);style.theme_use("clam")
         style.configure("Treeview",background=PANEL,fieldbackground=PANEL,foreground=FG,rowheight=25,borderwidth=0)
@@ -171,9 +165,9 @@ class App:
                 self.update=value;self.render()
                 if value:self.notify("Hermes Monitor","Version "+value[0]+" disponible")
             elif kind=="release_current":
-                messagebox.showinfo("Mise à jour","Tu utilises la dernière version publiée.")
+                messagebox.showinfo("Mise à jour","Tu utilises la dernière version de la branche main.")
             elif kind=="release_error":
-                if value:messagebox.showinfo("Mise à jour","Impossible de consulter GitHub.")
+                if value:messagebox.showerror("Mise à jour",str(value))
             elif kind=="action":
                 if value=="quit":self.quit();return
                 {"show":self.show,"settings":self.settings,"refresh":self.refresh,"update":lambda:self.check_update(True)}[value]()
@@ -209,10 +203,24 @@ class App:
             try:
                 result=release();self.q.put(("release",result))
                 if manual and not result:self.q.put(("release_current", True))
-            except Exception:self.q.put(("release_error",manual))
+            except Exception as e:
+                if manual:self.q.put(("release_error",str(e)))
         threading.Thread(target=worker,daemon=True).start()
     def open_update(self):
-        webbrowser.open(self.update[1] if self.update else "https://github.com/"+REPO+"/releases")
+        if not self.update:
+            self.check_update(True);return
+        if not messagebox.askyesno("Mise à jour","Installer "+self.update[0]+" depuis GitHub et redémarrer Hermes Monitor ?"):
+            return
+        try:
+            self.save()
+            root=Path(__file__).resolve().parent
+            python=Path(sys.executable).with_name("python.exe")
+            if not python.is_file():raise RuntimeError("Python console introuvable")
+            subprocess.Popen([str(python),str(root/"updater.py"),"--wait-pid",str(os.getpid()),"--restart"],
+                             cwd=str(root),creationflags=subprocess.CREATE_NEW_CONSOLE)
+        except Exception as e:
+            messagebox.showerror("Mise à jour",str(e));return
+        self.quit()
     def settings(self):
         win=tk.Toplevel(self.root);win.title("Paramètres Hermes Monitor");win.geometry("660x600");win.attributes("-topmost",True)
         frame=ttk.Frame(win,padding=12);frame.pack(fill="both",expand=True)
