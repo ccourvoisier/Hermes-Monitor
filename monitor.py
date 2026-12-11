@@ -49,11 +49,12 @@ class App:
         self.last="--:--:--"; self.poll_at=0; self.visible=True; self.stopped=False
         self.tray=None
         self.build_tray(); self.render()
-        self.root.after(150,self.tick); self.root.after(1500,self.check_update)
+        self.root.after(150,self.tick); self.root.after(1500,self.periodic_update)
     def save(self):
         self.cfg["position"]=f"{self.root.winfo_x():+d}{self.root.winfo_y():+d}"
         write(CONFIG,self.cfg)
     def drag_start(self,e):
+        if hasattr(self,"drag_origin"):del self.drag_origin
         if isinstance(e.widget,(tk.Button,ttk.Button,tk.Entry,ttk.Entry,tk.Text,ttk.Treeview,tk.Scrollbar)):return
         self.drag_origin=(e.x_root-self.root.winfo_x(),e.y_root-self.root.winfo_y())
     def drag(self,e):
@@ -90,7 +91,7 @@ class App:
         return tk.Button(parent,text=text,command=command,bg=PANEL,fg=FG,activebackground="#38495c",
                          activeforeground=FG,relief="flat",padx=7,pady=3,bd=0)
     def render(self):
-        for w in self.root.winfo_children():w.destroy()
+        if hasattr(self,"outer"):self.outer.destroy()
         mode=self.cfg["mode"]
         self.root.attributes("-topmost",bool(self.cfg["always_on_top"]))
         self.root.attributes("-alpha",float(self.cfg["opacity"]))
@@ -99,7 +100,7 @@ class App:
         if mode=="mini": self.root.geometry(f'{self.cfg["mini_width"]}x{self.cfg["mini_height"]}')
         elif mode=="compact": self.root.geometry("550x340")
         else:self.root.geometry("940x610")
-        outer=tk.Frame(self.root,bg=BG,padx=8,pady=5);outer.pack(fill="both",expand=True)
+        outer=tk.Frame(self.root,bg=BG,padx=8,pady=5);self.outer=outer;outer.pack(fill="both",expand=True)
         counts={k:0 for k in COL}; offline=0; connected=0
         for host,record in self.data.items():
             if "error" in record:offline+=1;continue
@@ -169,6 +170,8 @@ class App:
             elif kind=="release":
                 self.update=value;self.render()
                 if value:self.notify("Hermes Monitor","Version "+value[0]+" disponible")
+            elif kind=="release_current":
+                messagebox.showinfo("Mise à jour","Tu utilises la dernière version publiée.")
             elif kind=="release_error":
                 if value:messagebox.showinfo("Mise à jour","Impossible de consulter GitHub.")
             elif kind=="action":
@@ -198,12 +201,14 @@ class App:
             if host in self.data and "error" not in self.data[host]:
                 self.notify("Hermes Monitor",k+" — alerte levée")
         self.previous=current
+    def periodic_update(self):
+        self.check_update();self.root.after(6*3600*1000,self.periodic_update)
     def check_update(self,manual=False):
         if self.update and manual:self.open_update();return
         def worker():
             try:
                 result=release();self.q.put(("release",result))
-                if manual and not result:self.q.put(("action", "show"))
+                if manual and not result:self.q.put(("release_current", True))
             except Exception:self.q.put(("release_error",manual))
         threading.Thread(target=worker,daemon=True).start()
     def open_update(self):
