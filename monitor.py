@@ -1,270 +1,326 @@
-"""Windows desktop monitor. All polling and release checks run off the UI thread."""
-import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog
-import threading, queue, json, time, subprocess, sys, os
-from updater import check_update as git_check
+"""Hermes Monitor desktop UI. Read-only collector and Git updater are independent."""
+import os, sys, json, time, threading, queue, subprocess
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-from PIL import Image, ImageDraw
-import pystray
+from PySide6.QtCore import Qt, QTimer, QPoint
+from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QIcon, QFont
+from PySide6.QtWidgets import (QApplication,QWidget,QFrame,QLabel,QPushButton,QHBoxLayout,QVBoxLayout,
+    QScrollArea,QDialog,QFormLayout,QSpinBox,QDoubleSpinBox,QCheckBox,QLineEdit,QListWidget,
+    QInputDialog,QMessageBox,QSystemTrayIcon,QMenu,QDialogButtonBox)
 from core import DATA, HOME, read, write, snapshot, remote
-from version import VERSION, REPO
+from updater import check_update as git_check
+from version import VERSION
+from viewmodel import LABELS,COLORS,rows,counts,health_state
 
-BG="#151b25"; PANEL="#222c39"; FG="#e7edf5"; MUTED="#a2afbf"
-COL={"ok":"#69d99a","active":"#f4c76a","error":"#ff7777","unknown":"#a2afbf"}
 CONFIG=DATA/"settings.json"
-DEFAULT=dict(mode="compact",position="+40+40",mini_width=420,mini_height=48,opacity=1.0,
-             always_on_top=True,interval=30,local=True,home=str(HOME),proxy_port=0,hosts=[],notifications=True)
-def release():
-    return git_check()
+DEFAULT=dict(mode="hyper",position="+40+40",mini_width=150,mini_height=24,mini_font=11,opacity=1.0,
+             always_on_top=True,interval=30,local=True,home=str(HOME),proxy_port=0,hosts=[],notifications=True,
+             hover=True,collapse=True)
+STYLE="""
+QWidget { font-family: Segoe UI; font-size: 12px; color: #e8edf4; }
+QFrame#surface { background:#171d26; border:1px solid #38414e; border-radius:12px; }
+QFrame#card { background:#202834; border:1px solid #303a47; border-radius:10px; }
+QLabel#muted { color:#a3aebd; font-size:11px; }
+QPushButton { background:transparent; color:#b7c3d3; border:1px solid transparent; border-radius:6px; padding:4px 7px; }
+QPushButton:hover { background:#303b4b; color:white; }
+QPushButton:checked { background:#344356; border:1px solid #8198b5; }
+QPushButton#mini { padding:0; border:0; font-weight:600; }
+QDialog,QMenu { background:#171d26; }
+QLineEdit,QSpinBox,QDoubleSpinBox,QListWidget { background:#202834; border:1px solid #435063; padding:4px; }
+QScrollArea { background:transparent; border:none; }
+QScrollBar:vertical { background:#171d26; width:7px; }
+QScrollBar::handle:vertical { background:#526174; border-radius:3px; min-height:20px; }
+"""
 def fetch_all(cfg):
     calls={}
     if cfg["local"]: calls["LOCAL"]=lambda:snapshot(Path(cfg["home"]),cfg["proxy_port"])
     for h in cfg["hosts"]:
         calls[h["name"]]=lambda h=h:remote(h["url"],h["token"],h["pin"])
     result={}
-    if not calls:return result
-    with ThreadPoolExecutor(max_workers=min(8,len(calls))) as pool:
-        futures={k:pool.submit(v) for k,v in calls.items()}
-        for name,f in futures.items():
-            try: result[name]={"data":f.result()}
-            except Exception as e: result[name]={"error":type(e).__name__+": "+str(e)[:160]}
+    if calls:
+        with ThreadPoolExecutor(max_workers=min(8,len(calls))) as pool:
+            futures={k:pool.submit(v) for k,v in calls.items()}
+            for name,f in futures.items():
+                try: result[name]={"data":f.result()}
+                except Exception as e:result[name]={"error":type(e).__name__+": "+str(e)[:160]}
     return result
-class App:
+def label(text="",muted=False,color=None):
+    w=QLabel(str(text))
+    w.setTextFormat(Qt.TextFormat.PlainText)
+    if muted:w.setObjectName("muted")
+    if color:w.setStyleSheet("color:"+color)
+    return w
+def button(text,fn,tip=None):
+    w=QPushButton(text);w.clicked.connect(lambda checked=False:fn())
+    w.setCursor(Qt.CursorShape.PointingHandCursor)
+    if tip:w.setToolTip(tip)
+    return w
+def frame(name="card",horizontal=False):
+    f=QFrame();f.setObjectName(name)
+    l=QHBoxLayout(f) if horizontal else QVBoxLayout(f)
+    l.setContentsMargins(9,7,9,7);l.setSpacing(5)
+    return f,l
+def icon():
+    p=QPixmap(48,48);p.fill(Qt.GlobalColor.transparent)
+    q=QPainter(p);q.setRenderHint(QPainter.RenderHint.Antialiasing);q.setBrush(QColor("#26384a"));q.setPen(Qt.PenStyle.NoPen)
+    q.drawRoundedRect(2,2,44,44,9,9);q.setPen(QPen(QColor("#a9d8c6"),3))
+    q.drawRoundedRect(12,15,24,20,5,5);q.drawLine(24,8,24,15);q.drawPoint(19,24);q.drawPoint(29,24);q.end()
+    return QIcon(p)
+class Monitor(QWidget):
     def __init__(self):
-        self.cfg={**DEFAULT,**(read(CONFIG,{}) or {})}
-        self.root=tk.Tk(); self.root.title("Hermes Monitor "+VERSION); self.root.configure(bg=BG)
-        self.root.protocol("WM_DELETE_WINDOW",self.hide)
-        self.root.geometry(self.cfg["position"])
-        self.root.bind("<ButtonPress-1>",self.drag_start)
-        self.root.bind("<B1-Motion>",self.drag)
-        self.root.bind("<Escape>",lambda e:self.hide())
-        self.q=queue.Queue(); self.data={}; self.previous={}; self.busy=False; self.update=None
-        self.last="--:--:--"; self.poll_at=0; self.visible=True; self.stopped=False
-        self.tray=None
-        self.build_tray(); self.render()
-        self.root.after(150,self.tick); self.root.after(1500,self.periodic_update)
+        super().__init__()
+        saved=read(CONFIG,{}) or {}
+        self.cfg={**DEFAULT,**saved}
+        if self.cfg["mode"] in ("mini","compact","detail"):
+            self.cfg["mode"]={"mini":"hyper","compact":"normal","detail":"panel"}[self.cfg["mode"]]
+            if (self.cfg["mini_width"],self.cfg["mini_height"])==(420,48):
+                self.cfg.update(mini_width=150,mini_height=24)
+        if self.cfg["mode"] not in ("hyper","normal","panel"):self.cfg["mode"]="hyper"
+        self.mode=self.cfg["mode"];self.temporary=False;self.filter="all";self.host_filter="all";self.expanded=set()
+        self.records={};self.cache={};self.previous={};self.last="—";self.q=queue.Queue();self.busy=False
+        self.update=None;self.update_busy=False;self.next_poll=0;self.drag=None;self.exiting=False;self.dialog_open=False
+        self.setWindowTitle("Hermes Monitor "+VERSION);self.setWindowIcon(icon())
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.layout_root=QVBoxLayout(self);self.layout_root.setContentsMargins(0,0,0,0)
+        self.set_flags()
+        import re
+        m=re.fullmatch(r"([+-]\d+)([+-]\d+)",str(self.cfg["position"]))
+        if m:self.move(int(m[1]),int(m[2]))
+        self.tray=QSystemTrayIcon(icon(),self);self.tray.setToolTip("Hermes Monitor "+VERSION)
+        menu=QMenu()
+        menu.addAction("Afficher / masquer",self.toggle_visibility)
+        for k,t in (("hyper","Hyperréduit"),("normal","Bandeau texte"),("panel","Panneau permanent")):
+            menu.addAction(t,lambda k=k:self.set_mode(k))
+        menu.addSeparator();menu.addAction("Actualiser",self.refresh);menu.addAction("Paramètres",self.settings)
+        menu.addAction("Mise à jour",lambda:self.check_update(True));menu.addAction("Quitter",self.quit_app)
+        self.tray.setContextMenu(menu);self.tray.activated.connect(lambda reason:self.toggle_visibility() if reason==QSystemTrayIcon.ActivationReason.Trigger else None);self.tray.show()
+        self.hover_timer=QTimer(self);self.hover_timer.setSingleShot(True);self.hover_timer.timeout.connect(self.hover_expand)
+        self.collapse_timer=QTimer(self);self.collapse_timer.setSingleShot(True);self.collapse_timer.timeout.connect(self.collapse)
+        self.timer=QTimer(self);self.timer.timeout.connect(self.tick);self.timer.start(200)
+        self.release_timer=QTimer(self);self.release_timer.timeout.connect(self.check_update);self.release_timer.start(6*3600*1000)
+        QTimer.singleShot(1000,self.check_update)
+        self.render()
+        if not any(s.availableGeometry().contains(self.pos()) for s in QApplication.screens()):
+            self.move(QApplication.primaryScreen().availableGeometry().topLeft()+QPoint(40,40))
+    def set_flags(self):
+        flags=Qt.WindowType.FramelessWindowHint|Qt.WindowType.Tool
+        if self.cfg["always_on_top"]:flags|=Qt.WindowType.WindowStaysOnTopHint
+        self.setWindowFlags(flags);self.setWindowOpacity(float(self.cfg["opacity"]))
     def save(self):
-        self.cfg["position"]=f"{self.root.winfo_x():+d}{self.root.winfo_y():+d}"
+        self.cfg["position"]=f"{self.x():+d}{self.y():+d}"
         write(CONFIG,self.cfg)
-    def drag_start(self,e):
-        if hasattr(self,"drag_origin"):del self.drag_origin
-        if isinstance(e.widget,(tk.Button,ttk.Button,tk.Entry,ttk.Entry,tk.Text,ttk.Treeview,tk.Scrollbar)):return
-        self.drag_origin=(e.x_root-self.root.winfo_x(),e.y_root-self.root.winfo_y())
-    def drag(self,e):
-        if not hasattr(self,"drag_origin"):return
-        x,y=self.drag_origin; self.root.geometry(f"{e.x_root-x:+d}{e.y_root-y:+d}")
-    def build_tray(self):
-        img=Image.new("RGB",(64,64),BG); d=ImageDraw.Draw(img)
-        d.rounded_rectangle((7,7,57,57),radius=8,outline="#a9bafa",width=4)
-        d.line((22,20,22,44),fill="#a9bafa",width=5); d.line((42,20,42,44),fill="#a9bafa",width=5)
-        d.line((22,32,42,32),fill="#a9bafa",width=5)
-        def action(name):return lambda icon,item:self.q.put(("action",name))
-        menu=pystray.Menu(pystray.MenuItem("Afficher",action("show"),default=True),
-            pystray.MenuItem("Paramètres",action("settings")),pystray.MenuItem("Actualiser",action("refresh")),
-            pystray.MenuItem("Mise à jour",action("update")),pystray.MenuItem("Quitter",action("quit")))
-        self.tray=pystray.Icon("HermesMonitor",img,"Hermes Monitor",menu)
-        threading.Thread(target=self.tray.run,daemon=True).start()
-    def notify(self,title,msg):
-        if self.cfg["notifications"] and self.tray:
-            def send():
-                try:self.tray.notify(msg,title)
-                except Exception:pass
-            threading.Thread(target=send,daemon=True).start()
-    def hide(self):self.save();self.root.withdraw();self.visible=False
-    def show(self):self.root.deiconify();self.visible=True;self.root.lift()
-    def quit(self):
-        self.save();self.stopped=True
-        if self.tray:self.tray.stop()
-        self.root.destroy()
-    def setmode(self,mode):
-        self.cfg["mode"]=mode;self.save();self.render()
-    def label(self,parent,text,color=FG,size=10,**kw):
-        return tk.Label(parent,text=text,bg=BG,fg=color,font=("Segoe UI",size),**kw)
-    def button(self,parent,text,command):
-        return tk.Button(parent,text=text,command=command,bg=PANEL,fg=FG,activebackground="#38495c",
-                         activeforeground=FG,relief="flat",padx=7,pady=3,bd=0)
+    def toggle_visibility(self):
+        if self.isVisible():self.save();self.hide()
+        else:self.show();self.raise_()
+    def closeEvent(self,event):
+        if self.exiting:event.accept()
+        else:self.save();self.hide();event.ignore()
+    def quit_app(self):
+        self.save();self.exiting=True;self.tray.hide();QApplication.quit()
+    def mousePressEvent(self,event):
+        if event.button()==Qt.MouseButton.LeftButton:self.drag=event.globalPosition().toPoint()-self.pos()
+    def mouseMoveEvent(self,event):
+        if self.drag is not None and event.buttons() & Qt.MouseButton.LeftButton:self.move(event.globalPosition().toPoint()-self.drag)
+    def mouseReleaseEvent(self,event):
+        if self.drag is not None:self.drag=None;self.save()
+    def enterEvent(self,event):
+        self.collapse_timer.stop()
+        if self.mode=="hyper" and self.cfg["hover"]:self.hover_timer.start(350)
+        super().enterEvent(event)
+    def leaveEvent(self,event):
+        self.hover_timer.stop()
+        if self.temporary and self.cfg["collapse"]:self.collapse_timer.start(650)
+        super().leaveEvent(event)
+    def hover_expand(self):
+        if self.mode=="hyper" and self.underMouse():
+            self.mode="normal";self.temporary=True;self.render()
+    def collapse(self):
+        if self.temporary and not self.underMouse() and not self.dialog_open:
+            self.mode=self.cfg["mode"];self.temporary=False;self.render()
+    def set_mode(self,mode):
+        self.mode=mode;self.cfg["mode"]=mode;self.temporary=False;self.save();self.render()
+    def select(self,k):
+        self.filter=k if self.filter!=k else "all";self.mode="panel";self.temporary=self.cfg["mode"]!="panel";self.render()
+    def host_select(self,h):
+        self.host_filter=h if self.host_filter!=h else "all";self.render()
+    def toggle_agent(self,key):
+        if key in self.expanded:self.expanded.remove(key)
+        else:self.expanded.add(key)
+        self.render()
+    def clear(self):
+        while self.layout_root.count():
+            item=self.layout_root.takeAt(0)
+            if item.widget():item.widget().hide();item.widget().deleteLater()
     def render(self):
-        if hasattr(self,"outer"):self.outer.destroy()
-        mode=self.cfg["mode"]
-        self.root.attributes("-topmost",bool(self.cfg["always_on_top"]))
-        self.root.attributes("-alpha",float(self.cfg["opacity"]))
-        self.root.overrideredirect(mode=="mini")
-        self.root.resizable(mode=="detail",mode=="detail")
-        if mode=="mini": self.root.geometry(f'{self.cfg["mini_width"]}x{self.cfg["mini_height"]}')
-        elif mode=="compact": self.root.geometry("550x340")
-        else:self.root.geometry("940x610")
-        outer=tk.Frame(self.root,bg=BG,padx=8,pady=5);self.outer=outer;outer.pack(fill="both",expand=True)
-        counts={k:0 for k in COL}; offline=0; connected=0
-        for host,record in self.data.items():
-            if "error" in record:offline+=1;continue
-            connected+=1
-            for a in record["data"]["agents"]:counts[a.get("level","unknown")]+=1
-        head=tk.Frame(outer,bg=BG);head.pack(fill="x")
-        self.label(head,"[H]" if mode=="mini" else "HERMES MONITOR  v"+VERSION,"#a9bafa",11).pack(side="left")
-        if mode=="mini":
-            for k,caption in (("ok","OK"),("active","actif"),("error","erreur"),("unknown","?")):
-                self.label(head,f"● {counts[k]} {caption}",COL[k],9).pack(side="left",padx=4)
-            self.label(head,f"VM×{offline}" if offline else self.last,COL["error"] if offline else MUTED,9).pack(side="left")
-            self.button(head,"+",lambda:self.setmode("compact")).pack(side="right")
+        scroll_pos=self.scroll.verticalScrollBar().value() if getattr(self,"scroll",None) is not None else 0
+        self.scroll=None;self.clear()
+        items=rows(self.records,self.cache);nums=counts(items)
+        expected=int(bool(self.cfg["local"]))+len(self.cfg["hosts"])
+        health=health_state(self.records,expected);connected=sum("data" in r for r in self.records.values())
+        surface,l=frame("surface",self.mode!="panel");self.layout_root.addWidget(surface)
+        if self.mode=="hyper":
+            l.setContentsMargins(4,1,4,1);l.setSpacing(2)
+            brand=button("",lambda:self.set_mode("panel"),"Hermes Monitor")
+            brand.setIcon(icon());brand.setObjectName("mini");brand.setFixedWidth(20);l.addWidget(brand)
+            for k,name in LABELS.items():
+                b=button(str(nums[k]),lambda k=k:self.select(k),name+" : "+str(nums[k]));b.setObjectName("mini")
+                b.setStyleSheet("color:"+(COLORS[k] if nums[k] else "#59616d")+";font-size:"+str(self.cfg["mini_font"])+"px;")
+                b.setMinimumWidth(15);l.addWidget(b,1)
+            dot=button("●",lambda:self.set_mode("panel"),f"Hôtes connectés : {connected}/{expected} · contrôle {self.last}")
+            dot.setObjectName("mini");dot.setStyleSheet("color:"+COLORS[health]);dot.setFixedWidth(15);l.addWidget(dot)
+            self.setFixedSize(max(110,int(self.cfg["mini_width"])),max(20,int(self.cfg["mini_height"])))
             return
-        for text,cmd in (("⚙",self.settings),("↻",self.refresh),("−",lambda:self.setmode("mini")),
-                         ("▣",lambda:self.setmode("detail" if mode=="compact" else "compact"))):
-            self.button(head,text,cmd).pack(side="right",padx=2)
-        stats=tk.Frame(outer,bg=BG);stats.pack(fill="x",pady=8)
-        for k,caption in (("ok","OK"),("active","Actifs"),("error","Erreurs"),("unknown","Inconnus")):
-            self.label(stats,f"● {counts[k]} {caption}",COL[k],10).pack(side="left",padx=6)
-        self.label(stats,f"{offline} hôte(s) hors ligne",COL["error"] if offline else MUTED,9).pack(side="right")
-        if self.update:
-            self.button(outer,"Nouvelle version "+self.update[0]+" — Mettre à jour",self.open_update).pack(fill="x",pady=2)
-        body=tk.Frame(outer,bg=BG);body.pack(fill="both",expand=True)
-        style=ttk.Style(self.root);style.theme_use("clam")
-        style.configure("Treeview",background=PANEL,fieldbackground=PANEL,foreground=FG,rowheight=25,borderwidth=0)
-        style.configure("Treeview.Heading",background="#354254",foreground=FG)
-        columns=("status","jobs","next") if mode=="detail" else ("status",)
-        tree=ttk.Treeview(body,columns=columns,show="tree headings")
-        tree.heading("#0",text="Machine / Profil / Tâche");tree.column("#0",width=280 if mode=="detail" else 260)
-        tree.heading("status",text="État");tree.column("status",width=150)
-        if mode=="detail":
-            tree.heading("jobs",text="Dernière exécution / activité");tree.column("jobs",width=190)
-            tree.heading("next",text="Prochaine exécution");tree.column("next",width=190)
-        for k,c in COL.items():tree.tag_configure(k,foreground=c)
-        scroll=ttk.Scrollbar(body,orient="vertical",command=tree.yview);tree.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right",fill="y");tree.pack(side="left",fill="both",expand=True)
-        for host,record in self.data.items():
-            if "error" in record:
-                tree.insert("","end",text=host,values=("Inaccessible",),tags=("error",))
-                continue
-            d=record["data"]; h=tree.insert("","end",text=host+" · "+d["host"],values=("Connecté",f'CPU {d["cpu"]}% · RAM {d["ram"]}%',f'Sessions {d["sessions"]}') if mode=="detail" else ("Connecté",),open=True)
-            if not d["hermes_found"]:tree.insert(h,"end",text="Aucun profil détecté",tags=("unknown",))
-            proxy=d.get("proxy","unknown")
-            if proxy!="disabled":tree.insert(h,"end",text="Service HTTP local",values=(proxy,),tags=("ok" if proxy=="ok" else "error",))
-            for a in d["agents"]:
-                jobs=a["jobs"];level=a["level"]
-                v=a["gateway"]+(" (partagé)" if a["shared"] else "")
-                active="?" if a["active"] is None else str(a["active"])
-                node=tree.insert(h,"end",text=a["name"],values=(v,f'{len(jobs)} cron(s) · activité {active}',a["version"]) if mode=="detail" else (v,),tags=(level,),open=mode=="detail")
-                if mode=="detail":
-                    if not a["cron_readable"]:tree.insert(node,"end",text="Cron illisible",tags=("unknown",))
-                    for j in jobs:
-                        err=j["enabled"] and (j["overdue"] or j["last_status"] in ("failed","error","delivery_failed","timeout"))
-                        tag="error" if err else "active" if j["state"]=="running" else "unknown" if not j["enabled"] else "ok"
-                        tree.insert(node,"end",text=j["name"],values=("En retard" if j["overdue"] else j["state"],j["last_run_at"]+" "+j["last_status"],j["next_run_at"]),tags=(tag,))
-        self.label(outer,f"{connected} hôte(s) connecté(s) · Dernier contrôle {self.last}",MUTED,9).pack(anchor="w",pady=(5,0))
-    def refresh(self):
-        self.poll_at=0
-    def tick(self):
-        if self.stopped:return
-        while True:
-            try:kind,value=self.q.get_nowait()
-            except queue.Empty:break
-            if kind=="data":
-                self.busy=False;self.data=value;self.last=time.strftime("%H:%M:%S");self.poll_at=time.monotonic()+max(10,int(self.cfg["interval"]))
-                self.alerts();self.render()
-            elif kind=="release":
-                self.update=value;self.render()
-                if value:self.notify("Hermes Monitor","Version "+value[0]+" disponible")
-            elif kind=="release_current":
-                messagebox.showinfo("Mise à jour","Tu utilises la dernière version de la branche main.")
-            elif kind=="release_error":
-                if value:messagebox.showerror("Mise à jour",str(value))
-            elif kind=="action":
-                if value=="quit":self.quit();return
-                {"show":self.show,"settings":self.settings,"refresh":self.refresh,"update":lambda:self.check_update(True)}[value]()
-        if not self.busy and time.monotonic()>=self.poll_at:
-            self.busy=True;cfg=json.loads(json.dumps(self.cfg))
-            def worker():
-                try: result=fetch_all(cfg)
-                except Exception as e: result={"LOCAL":{"error":type(e).__name__}}
-                self.q.put(("data",result))
-            threading.Thread(target=worker,daemon=True).start()
-        self.root.after(200,self.tick)
+        if self.mode=="normal":
+            l.setContentsMargins(7,3,7,3)
+            b=button("H",lambda:self.set_mode("panel"));l.addWidget(b)
+            for k,name in LABELS.items():
+                b=button(f"{nums[k]} {name.lower()}",lambda k=k:self.select(k));b.setStyleSheet("color:"+(COLORS[k] if nums[k] else "#59616d"));l.addWidget(b)
+            l.addWidget(label(f"● {connected}/{expected}",color=COLORS[health]));l.addWidget(label(self.last,True))
+            l.addWidget(button("⌄",lambda:self.set_mode("panel")));l.addWidget(button("−",lambda:self.set_mode("hyper")))
+            self.setFixedSize(max(460,surface.sizeHint().width()),38);return
+        header=QHBoxLayout();header.addWidget(label("HERMES MONITOR  v"+VERSION,color="#a9d8c6"));header.addStretch()
+        for text,fn,tip in (("↻",self.refresh,"Actualiser"),("⚙",self.settings,"Paramètres"),("⌃",lambda:self.set_mode("normal"),"Bandeau"),("−",lambda:self.set_mode("hyper"),"Hyperréduit")):
+            header.addWidget(button(text,fn,tip))
+        l.addLayout(header)
+        filters=QHBoxLayout()
+        for k,name in LABELS.items():
+            b=button(f"{nums[k]}  {name}",lambda k=k:self.select(k));b.setCheckable(True);b.setChecked(self.filter==k);b.setStyleSheet("color:"+COLORS[k]);filters.addWidget(b)
+        l.addLayout(filters)
+        if self.update:l.addWidget(button("Nouvelle version "+self.update[0]+" — Mettre à jour",self.open_update))
+        l.addWidget(label(f"INFRASTRUCTURE · {connected}/{expected} hôtes connectés",True))
+        for h,r in self.records.items():
+            d=r.get("data") or self.cache.get(h,{})
+            stale="error" in r
+            line=f"{h} · {'Hors ligne' if stale else 'Connecté'}"
+            if d and not stale:line+=f" · CPU {d.get('cpu','?')}% · RAM {d.get('ram','?')}%"
+            if not stale and not d.get("hermes_found"):line+=" · Aucun profil détecté"
+            if not stale and d.get("proxy") in ("error","unreachable"):line+=" · Service HTTP local inaccessible"
+            b=button(line,lambda h=h:self.host_select(h));b.setCheckable(True);b.setChecked(self.host_filter==h);b.setStyleSheet("color:"+COLORS["error" if stale else "ok"])
+            if stale:b.setToolTip(r["error"])
+            l.addWidget(b)
+        head=QHBoxLayout();head.addWidget(label("AGENTS",True));head.addStretch()
+        if self.filter!="all" or self.host_filter!="all":
+            head.addWidget(button("Tous",self.clear_filters))
+        l.addLayout(head)
+        scroll=QScrollArea();scroll.setWidgetResizable(True);self.scroll=scroll
+        body=QWidget();bl=QVBoxLayout(body);bl.setContentsMargins(0,0,0,0);bl.setSpacing(5)
+        shown=[r for r in items if (self.filter=="all" or r["level"]==self.filter) and (self.host_filter=="all" or r["host"]==self.host_filter)]
+        for r in shown:
+            a=r["agent"];key=(r["host"],a["name"]);color=COLORS[r["level"]]
+            card,cl=frame();b=button(f"{a['name']}  ·  {LABELS[r['level']]}  {'⌃' if key in self.expanded else '⌄'}",lambda key=key:self.toggle_agent(key));b.setStyleSheet("color:"+color+";text-align:left;font-weight:600;");cl.addWidget(b)
+            cl.addWidget(label(r["host"]+" · "+("Données obsolètes" if r["stale"] else a["gateway"])+" · "+str(len(a["jobs"]))+" cron(s)",True))
+            if key in self.expanded:
+                if r["stale"]:cl.addWidget(label("Dernier instantané : "+str(r["checked_at"]),True))
+                cl.addWidget(label("Gateway : "+a["gateway"]+(" (partagé)" if a["shared"] else "")))
+                cl.addWidget(label("Activité : "+("inconnue" if a["active"] is None else str(a["active"]))))
+                if not a["cron_readable"]:cl.addWidget(label("Cron illisible",color=COLORS["warning"]))
+                for j in a["jobs"]:
+                    err=j["enabled"] and (j["overdue"] or j["last_status"] in ("failed","error","delivery_failed","timeout"))
+                    cl.addWidget(label(j["name"]+" · "+("En retard" if j["overdue"] else j["state"]),color=COLORS["error"] if err and not r["stale"] else "#c4cfdd"))
+                    w=label("Dernier : "+(j["last_run_at"] or "—")+" "+j["last_status"]+"\nProchain : "+(j["next_run_at"] or "—"),True);w.setWordWrap(True);cl.addWidget(w)
+            bl.addWidget(card)
+        if not shown:bl.addWidget(label("Aucun agent correspondant." if self.records else "Collecte en cours…",True))
+        bl.addStretch();scroll.setWidget(body);l.addWidget(scroll,1)
+        QTimer.singleShot(0,lambda s=scroll,p=scroll_pos:s.verticalScrollBar().setValue(p) if self.scroll is s else None)
+        l.addWidget(label("● Dernier contrôle "+self.last+" · "+str(connected)+"/"+str(expected)+" hôtes",color=COLORS[health]))
+        self.setFixedSize(460,620)
+    def clear_filters(self):
+        self.filter=self.host_filter="all";self.render()
+    def refresh(self):self.next_poll=0
+    def notify(self,title,msg):
+        if self.cfg["notifications"] and self.tray.supportsMessages():self.tray.showMessage(title,msg,QSystemTrayIcon.MessageIcon.Information,5000)
     def alerts(self):
         current={}
-        for host,record in self.data.items():
-            if "error" in record:
-                current[host]="Hôte inaccessible";continue
-            d=record["data"]
-            if d.get("proxy") in ("error","unreachable"):current[host+"/HTTP"]="Service HTTP local inaccessible"
+        for h,r in self.records.items():
+            if "error" in r:current[h]="Hôte inaccessible";continue
+            d=r["data"]
+            if d.get("proxy") in ("error","unreachable"):current[h+"/HTTP"]="Service HTTP local inaccessible"
             for a in d["agents"]:
-                if a["level"]=="error":current[host+"/"+a["name"]]="Erreur gateway ou cron"
+                if a["level"]=="error":current[h+"/"+a["name"]]="Erreur gateway ou cron"
         for k,v in current.items():
-            if self.previous.get(k)!=v:self.notify("Hermes Monitor : alerte",k+" — "+v)
+            if self.previous.get(k)!=v:self.notify("Hermes Monitor",k+" — "+v)
         for k in self.previous.keys()-current.keys():
-            host=k.split("/")[0]
-            if host in self.data and "error" not in self.data[host]:
-                self.notify("Hermes Monitor",k+" — alerte levée")
+            h=k.split("/")[0]
+            if h in self.records and "data" in self.records[h]:self.notify("Hermes Monitor",k+" — alerte levée")
         self.previous=current
-    def periodic_update(self):
-        self.check_update();self.root.after(6*3600*1000,self.periodic_update)
+    def tick(self):
+        while True:
+            try:kind,val=self.q.get_nowait()
+            except queue.Empty:break
+            if kind=="data":
+                self.busy=False;self.records=val;self.last=time.strftime("%H:%M:%S");self.next_poll=time.monotonic()+max(10,int(self.cfg["interval"]))
+                for h,r in val.items():
+                    if "data" in r:self.cache[h]=r["data"]
+                self.cache={h:d for h,d in self.cache.items() if h in val}
+                self.alerts();self.render()
+            elif kind=="update":
+                self.update_busy=False;old=self.update;self.update=val[0];self.render()
+                if self.update and self.update!=old:self.notify("Hermes Monitor","Version "+self.update[0]+" disponible")
+                if val[1] and not self.update:QMessageBox.information(self,"Mise à jour","Dernière version installée.")
+            elif kind=="update_error":
+                self.update_busy=False
+                if val[1]:QMessageBox.warning(self,"Mise à jour",val[0])
+        if not self.busy and time.monotonic()>=self.next_poll:
+            self.busy=True;cfg=json.loads(json.dumps(self.cfg))
+            def worker():
+                try:r=fetch_all(cfg)
+                except Exception as e:r={"LOCAL":{"error":type(e).__name__}}
+                self.q.put(("data",r))
+            threading.Thread(target=worker,daemon=True).start()
     def check_update(self,manual=False):
         if self.update and manual:self.open_update();return
+        if self.update_busy:return
+        self.update_busy=True
         def worker():
-            try:
-                result=release();self.q.put(("release",result))
-                if manual and not result:self.q.put(("release_current", True))
-            except Exception as e:
-                if manual:self.q.put(("release_error",str(e)))
+            try:self.q.put(("update",(git_check(),manual)))
+            except Exception as e:self.q.put(("update_error",(str(e),manual)))
         threading.Thread(target=worker,daemon=True).start()
     def open_update(self):
-        if not self.update:
-            self.check_update(True);return
-        if not messagebox.askyesno("Mise à jour","Installer "+self.update[0]+" depuis GitHub et redémarrer Hermes Monitor ?"):
-            return
+        if not self.update:return
+        if QMessageBox.question(self,"Mise à jour","Installer "+self.update[0]+" et redémarrer ?")!=QMessageBox.StandardButton.Yes:return
         try:
-            self.save()
-            root=Path(__file__).resolve().parent
+            self.save();root=Path(__file__).resolve().parent
             python=Path(sys.executable).with_name("python.exe")
             if not python.is_file():raise RuntimeError("Python console introuvable")
-            subprocess.Popen([str(python),str(root/"updater.py"),"--wait-pid",str(os.getpid()),"--restart"],
-                             cwd=str(root),creationflags=subprocess.CREATE_NEW_CONSOLE)
-        except Exception as e:
-            messagebox.showerror("Mise à jour",str(e));return
-        self.quit()
+            subprocess.Popen([str(python),str(root/"updater.py"),"--wait-pid",str(os.getpid()),"--restart"],cwd=str(root),creationflags=getattr(subprocess,"CREATE_NEW_CONSOLE",0))
+        except Exception as e:QMessageBox.warning(self,"Mise à jour",str(e));return
+        self.quit_app()
     def settings(self):
-        win=tk.Toplevel(self.root);win.title("Paramètres Hermes Monitor");win.geometry("660x600");win.attributes("-topmost",True)
-        frame=ttk.Frame(win,padding=12);frame.pack(fill="both",expand=True)
-        vars={}
-        fields=[("home","Répertoire Hermes local"),("proxy_port","Port HTTP /health (0 = désactivé)"),("interval","Fréquence en secondes"),("mini_width","Largeur hyperréduite"),("mini_height","Hauteur hyperréduite"),("opacity","Opacité (0.4 à 1)")]
-        for i,(key,title) in enumerate(fields):
-            ttk.Label(frame,text=title).grid(row=i,column=0,sticky="w",pady=3)
-            v=tk.StringVar(value=str(self.cfg[key]));vars[key]=v;ttk.Entry(frame,textvariable=v).grid(row=i,column=1,sticky="ew",pady=3)
-        frame.columnconfigure(1,weight=1)
-        for i,(key,title) in enumerate((("local","Surveiller ce PC"),("always_on_top","Toujours au premier plan"),("notifications","Notifications Windows")),6):
-            v=tk.BooleanVar(value=self.cfg[key]);vars[key]=v;ttk.Checkbutton(frame,text=title,variable=v).grid(row=i,column=0,columnspan=2,sticky="w")
-        hosts=[dict(h) for h in self.cfg["hosts"]]
-        ttk.Label(frame,text="Collecteurs distants (HTTPS)").grid(row=9,column=0,sticky="w",pady=7)
-        lb=tk.Listbox(frame,height=6);lb.grid(row=10,column=0,columnspan=2,sticky="ew")
+        self.dialog_open=True
+        dlg=QDialog(self);dlg.setWindowTitle("Paramètres Hermes Monitor");dlg.setMinimumWidth(460)
+        layout=QVBoxLayout(dlg);form=QFormLayout();layout.addLayout(form);widgets={}
+        for k,t,lo,hi in (("mini_width","Largeur hyperréduite",110,1200),("mini_height","Hauteur hyperréduite",20,80),("mini_font","Taille police",8,22),("interval","Fréquence (secondes)",10,600),("proxy_port","Port HTTP /health (0 = désactivé)",0,65535)):
+            w=QSpinBox();w.setRange(lo,hi);w.setValue(int(self.cfg[k]));form.addRow(t,w);widgets[k]=w
+        w=QDoubleSpinBox();w.setRange(.4,1);w.setSingleStep(.05);w.setValue(float(self.cfg["opacity"]));form.addRow("Opacité",w);widgets["opacity"]=w
+        w=QLineEdit(self.cfg["home"]);form.addRow("Répertoire Hermes local",w);widgets["home"]=w
+        for k,t in (("local","Surveiller ce PC"),("always_on_top","Toujours au premier plan"),("notifications","Notifications Windows"),("hover","Déployer au survol"),("collapse","Réduction automatique")):
+            w=QCheckBox(t);w.setChecked(self.cfg[k]);form.addRow(w);widgets[k]=w
+        hosts=[dict(h) for h in self.cfg["hosts"]];lb=QListWidget();layout.addWidget(label("Collecteurs distants (HTTPS)",True));layout.addWidget(lb)
         def draw():
-            lb.delete(0,"end")
-            for h in hosts:lb.insert("end",h["name"]+" — "+h["url"])
+            lb.clear()
+            for h in hosts:lb.addItem(h["name"]+" — "+h["url"])
         def add():
-            name=simpledialog.askstring("Collecteur","Nom unique",parent=win)
-            if not name:return
-            if name=="LOCAL" or "/" in name or any(h["name"]==name for h in hosts):messagebox.showerror("Nom","Nom déjà utilisé ou invalide",parent=win);return
-            url=simpledialog.askstring("Collecteur","URL HTTPS, ex. https://192.168.1.20:8765",parent=win)
-            if not url:return
-            token=simpledialog.askstring("Collecteur","Token",show="*",parent=win)
-            if not token:return
-            pin=simpledialog.askstring("Collecteur","Empreinte TLS SHA256",parent=win)
-            if not pin:return
+            values=[]
+            for title,mode in (("Nom unique",QLineEdit.EchoMode.Normal),("URL HTTPS",QLineEdit.EchoMode.Normal),("Token",QLineEdit.EchoMode.Password),("Empreinte TLS SHA256",QLineEdit.EchoMode.Normal)):
+                v,ok=QInputDialog.getText(dlg,"Collecteur",title,mode)
+                if not ok or not v.strip():return
+                values.append(v.strip())
+            name,url,token,pin=values
+            if name=="LOCAL" or "/" in name or any(h["name"]==name for h in hosts):
+                QMessageBox.warning(dlg,"Collecteur","Nom invalide ou déjà utilisé");return
             hosts.append(dict(name=name,url=url,token=token,pin=pin));draw()
         def remove():
-            if lb.curselection():hosts.pop(lb.curselection()[0]);draw()
-        draw()
-        ttk.Button(frame,text="Ajouter",command=add).grid(row=11,column=0,sticky="w",pady=4)
-        ttk.Button(frame,text="Supprimer",command=remove).grid(row=11,column=1,sticky="w",pady=4)
-        def save():
-            try:
-                new={k:v.get() for k,v in vars.items()}
-                for k,low,high in (("proxy_port",0,65535),("interval",10,600),("mini_width",280,2000),("mini_height",35,200)):
-                    new[k]=int(new[k])
-                    if not low<=new[k]<=high:raise ValueError(k)
-                new["opacity"]=float(new["opacity"])
-                if not .4<=new["opacity"]<=1:raise ValueError("opacity")
-            except ValueError as e:messagebox.showerror("Paramètres","Valeur invalide : "+str(e),parent=win);return
-            self.cfg.update(new);self.cfg["hosts"]=hosts;self.save();win.destroy();self.refresh();self.render()
-        ttk.Button(frame,text="Enregistrer",command=save).grid(row=12,column=0,sticky="w",pady=10)
-        ttk.Button(frame,text="Vérifier les mises à jour",command=lambda:self.check_update(True)).grid(row=12,column=1,sticky="w")
-    def run(self):self.root.mainloop()
-if __name__=="__main__":App().run()
+            if lb.currentRow()>=0:hosts.pop(lb.currentRow());draw()
+        draw();r=QHBoxLayout();r.addWidget(button("Ajouter",add));r.addWidget(button("Supprimer",remove));layout.addLayout(r)
+        layout.addWidget(button("Vérifier les mises à jour",lambda:self.check_update(True)))
+        bb=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel);bb.accepted.connect(dlg.accept);bb.rejected.connect(dlg.reject);layout.addWidget(bb)
+        accepted=dlg.exec()==QDialog.DialogCode.Accepted;self.dialog_open=False
+        if accepted:
+            for k,w in widgets.items():
+                self.cfg[k]=w.isChecked() if isinstance(w,QCheckBox) else w.text() if isinstance(w,QLineEdit) else w.value()
+            self.cfg["hosts"]=hosts;self.save();self.set_flags();self.show();self.refresh();self.render()
+        if self.temporary and self.cfg["collapse"]:self.collapse_timer.start(650)
+def main():
+    app=QApplication(sys.argv);app.setQuitOnLastWindowClosed(False);app.setStyleSheet(STYLE)
+    w=Monitor();w.show();return app.exec()
+if __name__=="__main__":raise SystemExit(main())

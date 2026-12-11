@@ -1,8 +1,8 @@
-# Hermes Monitor v0.3.2
+# Hermes Monitor v0.4.0
 
 Widget Windows de supervision Hermes, local et distant, en Python. Aucun installateur EXE, aucune inférence IA.
 
-Prérequis : Git et Python 3.11–3.13 (avec Tkinter).
+Prérequis : Git et Python 3.11–3.13.
  
 ```bat
 git clone https://github.com/ccourvoisier/Hermes-Monitor.git
@@ -18,3 +18,6 @@ launch.bat
 - Option de démarrage automatique : autostart.bat.
 
 [Documentation complète](INSTALL.md). Les anciennes releases EXE éventuelles sont historiques et ne sont plus le canal de mise à jour.
+
+## Interface v0.4.0 (PySide6)
+Trois modes : hyperréduit (150 × 24 px par défaut, quatre compteurs colorés), bandeau texte et panneau permanent avec cartes filtrables. Les zéros sont grisés ; le point indique l'état des hôtes/collecte. Une activité non observable et les agents d'un hôte hors ligne sont classés Attention. Les dernières données sont conservées en mémoire pendant la session du widget, signalées obsolètes. Les paramètres graphiques sont configurables. Survol optionnel, clic pour filtrer, retour automatique optionnel. L'historique persistant et la détection de durée d'exécution ne sont pas inclus dans cette version.
