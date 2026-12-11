@@ -1,0 +1,152 @@
+"""Read-only Hermes probes. Never return prompts, logs, credentials or command lines."""
+import os, json, socket, time, ssl, hashlib, http.client, hmac
+from pathlib import Path
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
+import psutil
+from version import VERSION
+
+DATA = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "HermesMonitor"
+HOME = Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes")))
+def now():
+    return datetime.now(timezone.utc).isoformat()
+def read(path, default=None):
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return default
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(temp, path)
+def iso(value):
+    if not isinstance(value, str): return None
+    try:
+        d = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return d.astimezone(timezone.utc)
+    except ValueError: return None
+def safe(value, limit=120):
+    return str(value or "")[:limit]
+def profile_dirs(root):
+    if not root.is_dir(): return []
+    profiles = [("default", root)]
+    sub = root / "profiles"
+    if sub.is_dir():
+        profiles += [(p.name, p) for p in sorted(sub.iterdir()) if p.is_dir() and not p.name.startswith(".") and any((p / f).exists() for f in ("config.yaml","cron","gateway.pid","gateway_state.json"))]
+    return profiles
+def runtime(path):
+    for p in (path / "gateway_state.json", path / "gateway" / "gateway_state.json"):
+        data = read(p)
+        if isinstance(data, dict): return data
+    return {}
+def gateway(path):
+    rt = runtime(path)
+    rec = None
+    for p in (path / "gateway.pid", path / "gateway" / "gateway.pid"):
+        rec = read(p)
+        if rec is not None: break
+    if isinstance(rec, int): rec = {"pid":rec}
+    if not isinstance(rec, dict): rec = rt
+    pid = rec.get("pid")
+    if not isinstance(pid,int) or pid <= 0:
+        return ("unknown" if not rt else "stopped", rt)
+    try:
+        proc = psutil.Process(pid)
+        cmd = " ".join(proc.cmdline()).lower()
+        if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
+            return ("stopped", rt)
+        if "hermes" not in cmd or "gateway" not in cmd:
+            return ("unknown", rt)
+        start = rec.get("start_time")
+        if isinstance(start,(int,float)) and start > 1000000000 and abs(proc.create_time()-start)>3:
+            return ("stopped", rt)
+        if rt.get("pid") == pid and rt.get("gateway_state") in ("starting","degraded","startup_failed","stopping"):
+            return (rt["gateway_state"],rt)
+        return ("running", rt if rt.get("pid")==pid else {})
+    except psutil.NoSuchProcess:
+        return ("stopped",rt)
+    except (psutil.Error, OSError):
+        return ("unknown",rt)
+def jobs(path):
+    f = path / "cron" / "jobs.json"
+    if not f.exists(): return [], True
+    raw = read(f)
+    if isinstance(raw,dict): raw = raw.get("jobs")
+    if not isinstance(raw,list): return [], False
+    result=[]
+    for j in raw:
+        if not isinstance(j,dict): continue
+        state = safe(j.get("state") or "unknown",30)
+        last = safe(j.get("last_status"),30)
+        enabled = j.get("enabled",True) is not False and state not in ("paused","completed","disabled")
+        next_at=iso(j.get("next_run_at"))
+        overdue=bool(enabled and state!="running" and next_at and (datetime.now(timezone.utc)-next_at).total_seconds()>180)
+        result.append(dict(id=safe(j.get("id"),64),name=safe(j.get("name") or j.get("id") or "Cron"),
+            state=state,enabled=enabled,last_status=last,last_run_at=safe(j.get("last_run_at"),40),
+            next_run_at=safe(j.get("next_run_at"),40),overdue=overdue))
+    return result,True
+def health(port):
+    try:
+        c=http.client.HTTPConnection("127.0.0.1",int(port),timeout=2)
+        try:
+            c.request("GET","/health")
+            return "ok" if c.getresponse().status==200 else "error"
+        finally: c.close()
+    except (OSError,ValueError,http.client.HTTPException): return "unreachable"
+def snapshot(root=HOME, proxy_port=8000):
+    root=Path(root)
+    dirs=profile_dirs(root)
+    default_status, default_rt=gateway(root)
+    served=default_rt.get("served_profiles") or []
+    if not isinstance(served,(dict,list)): served=[]
+    agents=[]
+    for name,p in dirs:
+        status,rt=gateway(p)
+        shared=False
+        if name!="default" and status in ("unknown","stopped") and default_status=="running" and name in served:
+            status="running"; shared=True
+        tasks,valid=jobs(p)
+        active=rt.get("active_agents") if not shared else None
+        active=active if isinstance(active,int) and active>=0 else None
+        if shared: active=None
+        if status!="running": active=None
+        if status in ("stopped","degraded","startup_failed") or any(t["enabled"] and (t["overdue"] or t["last_status"] in ("error","failed","delivery_failed","timeout")) for t in tasks):
+            level="error"
+        elif not valid or status!="running": level="unknown"
+        elif active or any(t["state"]=="running" for t in tasks): level="active"
+        else: level="ok"
+        agents.append(dict(name=name,gateway=status,shared=shared,active=active,level=level,cron_readable=valid,jobs=tasks,
+                           version=safe(rt.get("code_version"),40)))
+    try:
+        sessions=len(psutil.users())
+    except (OSError,psutil.Error): sessions=None
+    return dict(schema=1,version=VERSION,host=socket.gethostname(),checked_at=now(),
+                hermes_found=bool(dirs),agents=agents,proxy=health(proxy_port) if proxy_port else "disabled",
+                cpu=psutil.cpu_percent(interval=0.1),ram=psutil.virtual_memory().percent,sessions=sessions)
+def remote(endpoint, token, fingerprint):
+    u=urlsplit(endpoint)
+    if u.scheme!="https" or not u.hostname or u.username or u.password or u.path not in ("","/") or u.query or u.fragment:
+        raise ValueError("HTTPS host:port required")
+    pin=fingerprint.replace(":","").strip().lower()
+    if len(pin)!=64 or any(c not in "0123456789abcdef" for c in pin): raise ValueError("Invalid TLS fingerprint")
+    if not token: raise ValueError("Token required")
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname=False
+    ctx.verify_mode=ssl.CERT_NONE
+    c=http.client.HTTPSConnection(u.hostname,u.port or 443,context=ctx,timeout=5)
+    try:
+        c.connect()
+        actual=hashlib.sha256(c.sock.getpeercert(binary_form=True)).hexdigest()
+        if not hmac.compare_digest(actual,pin): raise ValueError("TLS fingerprint mismatch")
+        c.request("GET","/v1/status",headers={"Authorization":"Bearer "+token})
+        response=c.getresponse()
+        if response.status!=200: raise ValueError("Collector HTTP "+str(response.status))
+        raw=response.read(2_000_001)
+        if len(raw)>2_000_000: raise ValueError("Response too large")
+        data=json.loads(raw)
+        if data.get("schema")!=1 or not isinstance(data.get("agents"),list): raise ValueError("Unsupported collector schema")
+        stamp=iso(data.get("checked_at"))
+        if not stamp or abs((datetime.now(timezone.utc)-stamp).total_seconds())>120: raise ValueError("Stale snapshot / clock mismatch")
+        return data
+    finally: c.close()
