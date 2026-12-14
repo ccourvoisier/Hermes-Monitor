@@ -3,7 +3,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 import unittest
 from unittest.mock import patch
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QMessageBox
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QMessageBox, QDialog
 from PySide6.QtCore import Qt, QTimer
 from monitor import Monitor
 class UiSmoke(unittest.TestCase):
@@ -58,8 +58,8 @@ class UiSmoke(unittest.TestCase):
                 observed=[]
                 def reject(box):
                     observed.append((bool(box.windowFlags() & Qt.WindowType.WindowStaysOnTopHint), box.windowModality(), w.dialog_open))
-                    return QMessageBox.StandardButton.No
-                with patch.object(QMessageBox,"exec",reject),patch("monitor.subprocess.Popen") as popen:
+                    return QDialog.DialogCode.Rejected
+                with patch.object(QDialog,"exec",reject),patch("monitor.subprocess.Popen") as popen:
                     w.open_update()
                     popen.assert_not_called()
                 self.assertEqual(observed,[(True,Qt.WindowModality.ApplicationModal,True)])

@@ -329,14 +329,20 @@ class Monitor(QWidget):
             if not previous and self.temporary and self.cfg["collapse"]:
                 self.collapse_timer.start(650)
     def message(self,title,text,kind=QMessageBox.Icon.Information,parent=None):
-        box=QMessageBox(parent if parent is not None else self)
-        box.setWindowTitle(title);box.setIcon(kind);box.setTextFormat(Qt.TextFormat.PlainText);box.setText(text)
-        if kind==QMessageBox.Icon.Question:
-            box.setStandardButtons(QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)
-            box.setDefaultButton(QMessageBox.StandardButton.No);box.setEscapeButton(QMessageBox.StandardButton.No)
-        else:
-            box.setStandardButtons(QMessageBox.StandardButton.Ok)
-        return self.exec_foreground(box)
+        # Use a regular Qt dialog: QMessageBox may drop the topmost hint
+        # while showing its native window, even after setWindowFlag().
+        box=QDialog(parent if parent is not None else self)
+        box.setWindowTitle(title);box.setMinimumWidth(320)
+        layout=QVBoxLayout(box)
+        body=label(text);body.setWordWrap(True);layout.addWidget(body)
+        question=kind==QMessageBox.Icon.Question
+        buttons=QDialogButtonBox((QDialogButtonBox.StandardButton.Yes|QDialogButtonBox.StandardButton.No) if question else QDialogButtonBox.StandardButton.Ok)
+        buttons.accepted.connect(box.accept);buttons.rejected.connect(box.reject);layout.addWidget(buttons)
+        default=buttons.button(QDialogButtonBox.StandardButton.No if question else QDialogButtonBox.StandardButton.Ok)
+        default.setDefault(True);default.setFocus()
+        accepted=self.exec_foreground(box)==QDialog.DialogCode.Accepted
+        if question:return QMessageBox.StandardButton.Yes if accepted else QMessageBox.StandardButton.No
+        return QMessageBox.StandardButton.Ok
     def input_text(self,parent,title,text,mode):
         dlg=QInputDialog(parent);dlg.setWindowTitle(title);dlg.setLabelText(text)
         dlg.setTextEchoMode(mode)
