@@ -10,13 +10,13 @@ from PySide6.QtWidgets import (QApplication,QWidget,QFrame,QLabel,QPushButton,QH
 from core import DATA, HOME, read, write, snapshot, remote, remote_update
 from updater import check_update as git_check
 from version import VERSION
-from viewmodel import LABELS,COLORS,rows,counts,health_state,local_date
+from viewmodel import LABELS,COLORS,rows,counts,health_state,local_date,console_checks,with_console_counts
 from docking import Rect, free_position, native_docks
 
 CONFIG=DATA/"settings.json"
 DEFAULT=dict(mode="hyper",position="+40+40",mini_width=150,mini_height=24,mini_font=11,opacity=1.0,
              always_on_top=True,interval=30,local=True,home=str(HOME),proxy_port=0,hosts=[],notifications=True,
-             hover=True,collapse=True,auto_dock=True)
+             hover=True,collapse=True,auto_dock=True,require_local_console=False,local_console_notify=True)
 STYLE="""
 QWidget { font-family: Segoe UI; font-size: 12px; color: #e8edf4; }
 QFrame#surface { background:#171d26; border:1px solid #38414e; border-radius:12px; }
@@ -78,7 +78,7 @@ class Monitor(QWidget):
                 self.cfg.update(mini_width=150,mini_height=24)
         if self.cfg["mode"] not in ("hyper","normal","panel"):self.cfg["mode"]="hyper"
         self.mode=self.cfg["mode"];self.temporary=False;self.filter="all";self.host_filter="all";self.expanded=set()
-        self.remote_pending=set();self.remote_results={};self.records={};self.cache={};self.previous={};self.last="—";self.q=queue.Queue();self.busy=False
+        self.console_seen={};self.remote_pending=set();self.remote_results={};self.records={};self.cache={};self.previous={};self.last="—";self.q=queue.Queue();self.busy=False
         self.update=None;self.update_busy=False;self.update_manual=False;self.update_error=None;self.update_checked=False;self.settings_update_widgets=None;self.next_poll=0;self.drag=None;self.drag_moved=False;self.exiting=False;self.dialog_open=False
         self.setWindowTitle("Hermes Monitor "+VERSION);self.setWindowIcon(icon())
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -182,7 +182,7 @@ class Monitor(QWidget):
         scroll_pos=self.agent_scroll.verticalScrollBar().value() if getattr(self,"agent_scroll",None) is not None else 0
         old_size=self.size()
         self.agent_scroll=None;self.clear()
-        items=rows(self.records,self.cache);nums=counts(items)
+        items=rows(self.records,self.cache);checks=console_checks(self.records,self.cfg);nums=with_console_counts(items,checks)
         expected=int(bool(self.cfg["local"]))+len(self.cfg["hosts"])
         health=health_state(self.records,expected);connected=sum("data" in r for r in self.records.values())
         surface,l=frame("surface",self.mode!="panel");self.layout_root.addWidget(surface)
@@ -192,7 +192,7 @@ class Monitor(QWidget):
             brand.setIcon(icon());brand.setObjectName("mini");brand.setFixedWidth(20);l.addWidget(brand)
             for k,name in LABELS.items():
                 if k=="idle":continue
-                b=button(str(nums[k]),lambda k=k:self.select(k),name+" : "+str(nums[k]));b.setObjectName("mini")
+                b=button(str(nums[k]),lambda k=k:self.select(k),name+" : "+str(nums[k])+" (agents + anomalies console)");b.setObjectName("mini")
                 b.setStyleSheet("color:"+(COLORS[k] if nums[k] else "#59616d")+";font-size:"+str(self.cfg["mini_font"])+"px;")
                 b.setMinimumWidth(15);l.addWidget(b,1)
             dot=button("●",lambda:self.set_mode("panel"),f"Hôtes connectés : {connected}/{expected} · contrôle {self.last}")
@@ -217,7 +217,7 @@ class Monitor(QWidget):
         l.addLayout(header)
         filters=QHBoxLayout()
         for k,name in LABELS.items():
-            b=button(f"{nums[k]}  {name if k!='idle' else 'N/S'}",lambda k=k:self.select(k));b.setToolTip(name);b.setCheckable(True);b.setChecked(self.filter==k);b.setStyleSheet("color:"+COLORS[k]);filters.addWidget(b)
+            b=button(f"{nums[k]}  {name if k!='idle' else 'N/S'}",lambda k=k:self.select(k));b.setToolTip(name+" — agents et anomalies console");b.setCheckable(True);b.setChecked(self.filter==k);b.setStyleSheet("color:"+COLORS[k]);filters.addWidget(b)
         l.addLayout(filters)
         if self.update:l.addWidget(button("Nouvelle version "+self.update[0]+" — Mettre à jour",self.open_update))
         l.addWidget(label(f"INFRASTRUCTURE · {connected}/{expected} hôtes connectés",True))
@@ -231,6 +231,12 @@ class Monitor(QWidget):
             b=button(line,lambda h=h:self.host_select(h));b.setCheckable(True);b.setChecked(self.host_filter==h);b.setStyleSheet("color:"+COLORS["error" if stale else "ok"])
             if stale:b.setToolTip(r["error"])
             l.addWidget(b)
+            check=checks.get(h)
+            if check:
+                text=check["text"]
+                seen=self.console_seen.get(h)
+                if seen and seen[0]==check["state"]:text+=" · observé depuis "+seen[1]
+                w=label("Console : "+text,color=COLORS[check["level"]]);w.setWordWrap(True);l.addWidget(w)
             if h!="LOCAL" and d:
                 update_info=d.get("remote_update") or {}
                 state=update_info.get("state","idle")
@@ -248,6 +254,9 @@ class Monitor(QWidget):
                 else:
                     line_row.addWidget(label("MAJ distante non activée",True))
                 l.addLayout(line_row)
+        for h,check in checks.items():
+            if h not in self.records:
+                w=label(h+" · "+check["text"],color=COLORS[check["level"]]);w.setWordWrap(True);l.addWidget(w)
         head=QHBoxLayout();head.addWidget(label("AGENTS",True));head.addStretch()
         if self.filter!="all" or self.host_filter!="all":
             head.addWidget(button("Tous",self.clear_filters))
@@ -305,6 +314,17 @@ class Monitor(QWidget):
         if self.cfg["notifications"] and self.tray.supportsMessages():self.tray.showMessage(title,msg,QSystemTrayIcon.MessageIcon.Information,5000)
     def alerts(self):
         current={}
+        checks=console_checks(self.records,self.cfg)
+        for h,check in checks.items():
+            previous=self.console_seen.get(h)
+            if not previous or previous[0]!=check["state"]:
+                self.console_seen[h]=(check["state"],time.strftime("%d/%m %H:%M:%S"))
+                if check["notify"]:
+                    if check["level"]!="ok" and check["state"]!="offline":
+                        self.notify("Hermes Monitor",h+" — "+check["text"])
+                    elif check["level"]=="ok" and previous and previous[0]!="ready":
+                        self.notify("Hermes Monitor",h+" — Console de nouveau opérationnelle")
+        self.console_seen={h:v for h,v in self.console_seen.items() if h in checks}
         for h,r in self.records.items():
             if "error" in r:current[h]="Hôte inaccessible";continue
             d=r["data"]
@@ -435,12 +455,12 @@ class Monitor(QWidget):
             w=QSpinBox();w.setRange(lo,hi);w.setValue(int(self.cfg[k]));form.addRow(t,w);widgets[k]=w
         w=QDoubleSpinBox();w.setRange(.4,1);w.setSingleStep(.05);w.setValue(float(self.cfg["opacity"]));form.addRow("Opacité",w);widgets["opacity"]=w
         w=QLineEdit(self.cfg["home"]);form.addRow("Répertoire Hermes local",w);widgets["home"]=w
-        for k,t in (("local","Surveiller ce PC"),("auto_dock","Ancrage automatique en haut (éviter les autres widgets)"),("always_on_top","Toujours au premier plan"),("notifications","Notifications Windows"),("hover","Déployer au survol"),("collapse","Réduction automatique")):
+        for k,t in (("local","Surveiller ce PC"),("require_local_console","LOCAL : exiger une console active et déverrouillée"),("local_console_notify","LOCAL : notifier les changements de console"),("auto_dock","Ancrage automatique en haut (éviter les autres widgets)"),("always_on_top","Toujours au premier plan"),("notifications","Notifications Windows"),("hover","Déployer au survol"),("collapse","Réduction automatique")):
             w=QCheckBox(t);w.setChecked(self.cfg[k]);form.addRow(w);widgets[k]=w
         hosts=[dict(h) for h in self.cfg["hosts"]];lb=QListWidget();layout.addWidget(label("Collecteurs distants (HTTPS)",True));layout.addWidget(lb)
         def draw():
             lb.clear()
-            for h in hosts:lb.addItem(h["name"]+" — "+h["url"])
+            for h in hosts:lb.addItem(h["name"]+" — "+h["url"]+(" · console requise" if h.get("require_console") else ""))
         def add():
             values=[]
             for title,mode in (("Nom unique",QLineEdit.EchoMode.Normal),("URL HTTPS",QLineEdit.EchoMode.Normal),("Token",QLineEdit.EchoMode.Password),("Empreinte TLS SHA256",QLineEdit.EchoMode.Normal)):
@@ -451,9 +471,24 @@ class Monitor(QWidget):
             if name=="LOCAL" or "/" in name or any(h["name"]==name for h in hosts):
                 self.message("Collecteur","Nom invalide ou déjà utilisé",QMessageBox.Icon.Warning,parent=dlg);return
             hosts.append(dict(name=name,url=url,token=token,pin=pin));draw()
+        def edit_console():
+            index=lb.currentRow()
+            if index<0:return
+            h=hosts[index]
+            d=QDialog(dlg);d.setWindowTitle("Surveillance Windows — "+h["name"])
+            v=QVBoxLayout(d)
+            required=QCheckBox("Exiger la console active, le compte attendu et le bureau déverrouillé")
+            required.setChecked(bool(h.get("require_console")));v.addWidget(required)
+            notify=QCheckBox("Notifier les anomalies et le retour à la normale")
+            notify.setChecked(h.get("console_notify",True));v.addWidget(notify)
+            note=label("Compte attendu : compte Windows qui exécute le collecteur.",True);note.setWordWrap(True);v.addWidget(note)
+            bb=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel)
+            bb.accepted.connect(d.accept);bb.rejected.connect(d.reject);v.addWidget(bb)
+            if self.exec_foreground(d)==QDialog.DialogCode.Accepted:
+                h["require_console"]=required.isChecked();h["console_notify"]=notify.isChecked();draw();lb.setCurrentRow(index)
         def remove():
             if lb.currentRow()>=0:hosts.pop(lb.currentRow());draw()
-        draw();r=QHBoxLayout();r.addWidget(button("Ajouter",add));r.addWidget(button("Supprimer",remove));layout.addLayout(r)
+        draw();r=QHBoxLayout();r.addWidget(button("Ajouter",add));r.addWidget(button("Console Windows",edit_console));r.addWidget(button("Supprimer",remove));layout.addLayout(r)
         layout.addWidget(label("MISES À JOUR",True))
         status=label("",True);status.setWordWrap(True);layout.addWidget(status)
         update_row=QHBoxLayout()

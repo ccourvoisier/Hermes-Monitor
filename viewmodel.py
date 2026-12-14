@@ -34,3 +34,37 @@ def health_state(records, expected):
 def local_date(value):
     dt=iso(value)
     return dt.astimezone().strftime("%d/%m/%Y à %H:%M") if dt else (value or "—")
+
+CONSOLE_STATES={
+    "ready":("ok","Console active et déverrouillée"),
+    "locked":("error","Session console verrouillée"),
+    "no_console":("error","Aucune session console ouverte"),
+    "wrong_user":("error","Compte attendu absent de la console"),
+    "not_console":("warning","Session non console"),
+    "inactive":("error","Session console inactive"),
+    "unknown":("warning","État de la console non vérifié"),
+    "offline":("error","Console non vérifiable : hôte inaccessible"),
+    "unsupported":("warning","Collecteur à mettre à jour pour surveiller la console"),
+}
+def console_checks(records, cfg):
+    result={}
+    hosts=[h for h in cfg.get("hosts",[]) if h.get("require_console")]
+    if cfg.get("local") and cfg.get("require_local_console"):
+        hosts.append({"name":"LOCAL","console_notify":cfg.get("local_console_notify",True)})
+    for h in hosts:
+        name=h["name"]
+        rec=records.get(name)
+        if rec is None:state="unknown"
+        elif "error" in rec:state="offline"
+        else:
+            data=rec.get("data",{}).get("console_session")
+            state=data.get("state","unknown") if isinstance(data,dict) else "unsupported"
+        if state not in CONSOLE_STATES:state="unknown"
+        level,text=CONSOLE_STATES[state]
+        result[name]={"state":state,"level":level,"text":text,"notify":h.get("console_notify",True)}
+    return result
+def with_console_counts(items, checks):
+    result=counts(items)
+    for check in checks.values():
+        if check["level"] in ("error","warning"):result[check["level"]]+=1
+    return result

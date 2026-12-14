@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 import psutil
 from version import VERSION
+from windows_session import console_status
 
 DATA = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "HermesMonitor"
 HOME = Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes")))
@@ -180,7 +181,7 @@ def snapshot(root=HOME, proxy_port=0):
     except (OSError,psutil.Error): sessions=None
     return dict(schema=1,version=VERSION,host=socket.gethostname(),checked_at=now(),
                 hermes_found=bool(dirs),agents=agents,proxy=health(proxy_port) if proxy_port else "disabled",
-                cpu=psutil.cpu_percent(interval=0.1),ram=psutil.virtual_memory().percent,sessions=sessions)
+                cpu=psutil.cpu_percent(interval=0.1),ram=psutil.virtual_memory().percent,sessions=sessions,console_session=console_status())
 def _remote_request(endpoint, token, fingerprint, updating=False):
     u=urlsplit(endpoint)
     if u.scheme!="https" or not u.hostname or u.username or u.password or u.path not in ("","/") or u.query or u.fragment:
