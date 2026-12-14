@@ -11,12 +11,12 @@ from core import DATA, HOME, read, write, snapshot, remote, remote_update
 from updater import check_update as git_check
 from version import VERSION
 from viewmodel import LABELS,COLORS,rows,counts,health_state,local_date,console_checks,with_console_counts
-from docking import Rect, free_position, native_docks
+from docking import Rect, top_position, horizontal_fraction
 
 CONFIG=DATA/"settings.json"
 DEFAULT=dict(mode="hyper",position="+40+40",mini_width=150,mini_height=24,mini_font=11,opacity=1.0,
              always_on_top=True,interval=30,local=True,home=str(HOME),proxy_port=0,hosts=[],notifications=True,
-             hover=True,collapse=True,auto_dock=True,require_local_console=False,local_console_notify=True)
+             hover=True,collapse=True,auto_dock=True,dock_fraction=.75,dock_screen="",require_local_console=False,local_console_notify=True)
 STYLE="""
 QWidget { font-family: Segoe UI; font-size: 12px; color: #e8edf4; }
 QFrame#surface { background:#171d26; border:1px solid #38414e; border-radius:12px; }
@@ -100,28 +100,30 @@ class Monitor(QWidget):
         self.timer=QTimer(self);self.timer.timeout.connect(self.tick);self.timer.start(200)
         self.release_timer=QTimer(self);self.release_timer.timeout.connect(self.check_update);self.release_timer.start(6*3600*1000)
         QTimer.singleShot(1000,self.check_update)
-        self.dock_timer=QTimer(self);self.dock_timer.timeout.connect(self.periodic_dock);self.dock_timer.start(2500)
         self.render()
         if not any(s.availableGeometry().contains(self.pos()) for s in QApplication.screens()):
             self.move(QApplication.primaryScreen().availableGeometry().topLeft()+QPoint(40,40))
+        if not self.cfg["dock_screen"]:
+            screen=QApplication.screenAt(self.pos()) or QApplication.primaryScreen()
+            if screen:self.cfg["dock_screen"]=screen.name()
+        app=QApplication.instance()
+        for screen in app.screens():self.watch_screen(screen)
+        app.screenAdded.connect(self.watch_screen)
+        app.screenRemoved.connect(lambda _:QTimer.singleShot(0,self,self.dock_top))
         QTimer.singleShot(0,self,self.dock_top)
-        QTimer.singleShot(1200,self,self.periodic_dock)
+    def watch_screen(self,screen):
+        screen.availableGeometryChanged.connect(lambda _:self.dock_top())
     def enable_dock(self):
+        screen=QApplication.screenAt(self.frameGeometry().center()) or QApplication.primaryScreen()
+        if screen:self.cfg["dock_screen"]=screen.name()
         self.cfg["auto_dock"]=True;self.dock_top();self.save()
-    def periodic_dock(self):
-        if self.isVisible() and not self.underMouse():self.dock_top()
     def dock_top(self):
         if not self.cfg["auto_dock"] or self.dialog_open or self.drag is not None or self.exiting:return
-        screen=QApplication.screenAt(self.frameGeometry().center()) or self.screen() or QApplication.primaryScreen()
+        screen=next((s for s in QApplication.screens() if s.name()==self.cfg["dock_screen"]),None) or QApplication.primaryScreen()
         if screen is None:return
-        def convert(q):return Rect(q.x(),q.y(),q.width(),q.height())
-        area=convert(screen.availableGeometry());full=convert(screen.geometry())
-        try:
-            occupied=native_docks(int(self.winId()),full,area)
-            target=free_position(area,self.width(),self.height(),occupied)
-        except (OSError,RuntimeError,ValueError):
-            return
-        if target is not None and (self.x(),self.y())!=target:self.move(*target)
+        q=screen.availableGeometry()
+        target=top_position(Rect(q.x(),q.y(),q.width(),q.height()),self.width(),self.cfg["dock_fraction"])
+        if (self.x(),self.y())!=target:self.move(*target)
     def set_flags(self):
         flags=Qt.WindowType.FramelessWindowHint|Qt.WindowType.Tool
         if self.cfg["always_on_top"]:flags|=Qt.WindowType.WindowStaysOnTopHint
@@ -148,7 +150,13 @@ class Monitor(QWidget):
     def mouseReleaseEvent(self,event):
         if self.drag is not None:
             self.drag=None
-            if self.drag_moved:self.cfg["auto_dock"]=False
+            if self.drag_moved and self.cfg["auto_dock"]:
+                screen=QApplication.screenAt(event.globalPosition().toPoint()) or QApplication.screenAt(self.frameGeometry().center()) or QApplication.primaryScreen()
+                if screen:
+                    q=screen.availableGeometry()
+                    self.cfg["dock_screen"]=screen.name()
+                    self.cfg["dock_fraction"]=horizontal_fraction(Rect(q.x(),q.y(),q.width(),q.height()),self.x()+self.width()/2)
+                self.dock_top()
             self.drag_moved=False;self.save()
     def enterEvent(self,event):
         self.collapse_timer.stop()
@@ -455,7 +463,7 @@ class Monitor(QWidget):
             w=QSpinBox();w.setRange(lo,hi);w.setValue(int(self.cfg[k]));form.addRow(t,w);widgets[k]=w
         w=QDoubleSpinBox();w.setRange(.4,1);w.setSingleStep(.05);w.setValue(float(self.cfg["opacity"]));form.addRow("Opacité",w);widgets["opacity"]=w
         w=QLineEdit(self.cfg["home"]);form.addRow("Répertoire Hermes local",w);widgets["home"]=w
-        for k,t in (("local","Surveiller ce PC"),("require_local_console","LOCAL : exiger une console active et déverrouillée"),("local_console_notify","LOCAL : notifier les changements de console"),("auto_dock","Ancrage automatique en haut (éviter les autres widgets)"),("always_on_top","Toujours au premier plan"),("notifications","Notifications Windows"),("hover","Déployer au survol"),("collapse","Réduction automatique")):
+        for k,t in (("local","Surveiller ce PC"),("require_local_console","LOCAL : exiger une console active et déverrouillée"),("local_console_notify","LOCAL : notifier les changements de console"),("auto_dock","Ancrage fixe en haut (déplacement horizontal libre)"),("always_on_top","Toujours au premier plan"),("notifications","Notifications Windows"),("hover","Déployer au survol"),("collapse","Réduction automatique")):
             w=QCheckBox(t);w.setChecked(self.cfg[k]);form.addRow(w);widgets[k]=w
         hosts=[dict(h) for h in self.cfg["hosts"]];lb=QListWidget();layout.addWidget(label("Collecteurs distants (HTTPS)",True));layout.addWidget(lb)
         def draw():
