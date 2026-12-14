@@ -1,4 +1,4 @@
-# Hermes Monitor v0.4.9
+# Hermes Monitor v0.5.0
 
 Widget Windows de supervision Hermes, local et distant, en Python. Aucun installateur EXE, aucune inférence IA.
 
@@ -19,7 +19,7 @@ launch.bat
 
 [Documentation complète](INSTALL.md). Les anciennes releases EXE éventuelles sont historiques et ne sont plus le canal de mise à jour.
 
-## Interface v0.4.9 (PySide6)
+## Interface v0.5.0 (PySide6)
 Trois modes : hyperréduit (150 × 24 px par défaut, quatre compteurs colorés), bandeau texte et panneau permanent avec cartes filtrables. Les zéros sont grisés ; le point indique l'état des hôtes/collecte. Une activité non observable et les agents d'un hôte hors ligne sont classés Attention. Les dernières données sont conservées en mémoire pendant la session du widget, signalées obsolètes. Les paramètres graphiques sont configurables. Survol optionnel, clic pour filtrer, retour automatique optionnel. L'historique persistant et la détection de durée d'exécution ne sont pas inclus dans cette version.
 
 ## Diagnostic de démarrage
@@ -30,3 +30,6 @@ Un gateway vivant mais dégradé est signalé en Attention, sauf si un cron est 
 
 ## Ancrage automatique
 Par défaut, le widget s'ancre en haut de l'écran choisi (position précédente ou écran principal). Sous Windows, il recherche les fenêtres visibles de type widget/topmost ou bandeau fin près du bord supérieur, y compris les applications lancées après lui. Il se place à côté, avec un espacement de 6 pixels logiques, à droite si possible, à gauche sinon ; si aucun emplacement horizontal ne convient, une rangée inférieure est recherchée. Les applications maximisées ordinaires sont ignorées. Aucune fenêtre tierce n'est déplacée. L'ancrage s'adapte aux trois modes, sans déplacer périodiquement le widget pendant son survol ni un dialogue. Un déplacement manuel désactive l'ancrage ; le réactiver dans Paramètres ou depuis le menu de notification « Ancrer en haut automatiquement ». La détection repose sur les fenêtres accessibles au bureau Windows courant, et reste une heuristique (notamment pour les overlays atypiques).
+
+## Mise à jour distante du collecteur (optionnelle)
+Une seule intervention initiale sur chaque VM : arrêter HermesMonitorCollector, exécuter update.bat, relancer la tâche, puis enable-remote-update.bat sous le même compte Windows. Le script crée une seconde tâche limitée, HermesMonitorCollectorUpdate, et génère un token d'administration distinct du token de lecture. Ne jamais communiquer ce token. Dans le panneau détaillé du PC, la ligne de chaque collecteur affiche sa version et, si activé, Mettre à jour. Confirmer puis saisir le token de mise à jour (non enregistré dans le widget). La VM récupère exclusivement origin/main du dépôt officiel via fast-forward, refuse les modifications locales et redémarre le collecteur via sa tâche existante. Aucune commande ni URL arbitraire n'est acceptée, et aucun agent Hermes n'est redémarré. L'accès GitHub et pip depuis la VM est requis. La mise à jour peut interrompre temporairement le monitoring. En cas d'échec, consulter %LOCALAPPDATA%\\HermesMonitor\\collector-update.log sur la VM ; pas de rollback automatique. Pour désactiver, supprimer la tâche HermesMonitorCollectorUpdate, retirer update_token de collector.json et redémarrer le collecteur. Le token et le certificat de lecture existants sont conservés.

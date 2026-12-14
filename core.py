@@ -181,7 +181,7 @@ def snapshot(root=HOME, proxy_port=0):
     return dict(schema=1,version=VERSION,host=socket.gethostname(),checked_at=now(),
                 hermes_found=bool(dirs),agents=agents,proxy=health(proxy_port) if proxy_port else "disabled",
                 cpu=psutil.cpu_percent(interval=0.1),ram=psutil.virtual_memory().percent,sessions=sessions)
-def remote(endpoint, token, fingerprint):
+def _remote_request(endpoint, token, fingerprint, updating=False):
     u=urlsplit(endpoint)
     if u.scheme!="https" or not u.hostname or u.username or u.password or u.path not in ("","/") or u.query or u.fragment:
         raise ValueError("HTTPS host:port required")
@@ -196,14 +196,22 @@ def remote(endpoint, token, fingerprint):
         c.connect()
         actual=hashlib.sha256(c.sock.getpeercert(binary_form=True)).hexdigest()
         if not hmac.compare_digest(actual,pin): raise ValueError("TLS fingerprint mismatch")
-        c.request("GET","/v1/status",headers={"Authorization":"Bearer "+token})
+        c.request("POST" if updating else "GET","/v1/update" if updating else "/v1/status",headers={"Authorization":"Bearer "+token})
         response=c.getresponse()
-        if response.status!=200: raise ValueError("Collector HTTP "+str(response.status))
+        if response.status!=(202 if updating else 200): raise ValueError("Collector HTTP "+str(response.status))
         raw=response.read(2_000_001)
         if len(raw)>2_000_000: raise ValueError("Response too large")
         data=json.loads(raw)
+        if updating:
+            if data.get("accepted") is not True:raise ValueError("Update not accepted")
+            return data
         if data.get("schema")!=1 or not isinstance(data.get("agents"),list): raise ValueError("Unsupported collector schema")
         stamp=iso(data.get("checked_at"))
         if not stamp or abs((datetime.now(timezone.utc)-stamp).total_seconds())>120: raise ValueError("Stale snapshot / clock mismatch")
         return data
     finally: c.close()
+
+def remote(endpoint, token, fingerprint):
+    return _remote_request(endpoint,token,fingerprint)
+def remote_update(endpoint, token, fingerprint):
+    return _remote_request(endpoint,token,fingerprint,updating=True)

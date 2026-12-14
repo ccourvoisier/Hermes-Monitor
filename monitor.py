@@ -7,7 +7,7 @@ from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QIcon, QFont
 from PySide6.QtWidgets import (QApplication,QWidget,QFrame,QLabel,QPushButton,QHBoxLayout,QVBoxLayout,
     QScrollArea,QDialog,QFormLayout,QSpinBox,QDoubleSpinBox,QCheckBox,QLineEdit,QListWidget,
     QInputDialog,QMessageBox,QSystemTrayIcon,QMenu,QDialogButtonBox)
-from core import DATA, HOME, read, write, snapshot, remote
+from core import DATA, HOME, read, write, snapshot, remote, remote_update
 from updater import check_update as git_check
 from version import VERSION
 from viewmodel import LABELS,COLORS,rows,counts,health_state,local_date
@@ -78,7 +78,7 @@ class Monitor(QWidget):
                 self.cfg.update(mini_width=150,mini_height=24)
         if self.cfg["mode"] not in ("hyper","normal","panel"):self.cfg["mode"]="hyper"
         self.mode=self.cfg["mode"];self.temporary=False;self.filter="all";self.host_filter="all";self.expanded=set()
-        self.records={};self.cache={};self.previous={};self.last="—";self.q=queue.Queue();self.busy=False
+        self.remote_pending=set();self.remote_results={};self.records={};self.cache={};self.previous={};self.last="—";self.q=queue.Queue();self.busy=False
         self.update=None;self.update_busy=False;self.update_manual=False;self.update_error=None;self.update_checked=False;self.settings_update_widgets=None;self.next_poll=0;self.drag=None;self.drag_moved=False;self.exiting=False;self.dialog_open=False
         self.setWindowTitle("Hermes Monitor "+VERSION);self.setWindowIcon(icon())
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -231,6 +231,23 @@ class Monitor(QWidget):
             b=button(line,lambda h=h:self.host_select(h));b.setCheckable(True);b.setChecked(self.host_filter==h);b.setStyleSheet("color:"+COLORS["error" if stale else "ok"])
             if stale:b.setToolTip(r["error"])
             l.addWidget(b)
+            if h!="LOCAL" and d:
+                update_info=d.get("remote_update") or {}
+                state=update_info.get("state","idle")
+                text="Collecteur v"+str(d.get("version","?"))
+                if h in self.remote_pending:text+=" · Demande en cours"
+                elif state in ("queued","running"):text+=" · Mise à jour en cours"
+                elif state=="success":text+=" · Dernière mise à jour terminée"
+                elif state=="failed":text+=" · Échec de la dernière mise à jour"
+                if h in self.remote_results:text+=" · "+self.remote_results[h]
+                line_row=QHBoxLayout()
+                w=label(text,True);w.setWordWrap(True);line_row.addWidget(w,1)
+                if d.get("remote_update_enabled") and not stale:
+                    ub=button("Mettre à jour",lambda h=h:self.update_collector(h))
+                    ub.setEnabled(h not in self.remote_pending and state not in ("queued","running"));line_row.addWidget(ub)
+                else:
+                    line_row.addWidget(label("MAJ distante non activée",True))
+                l.addLayout(line_row)
         head=QHBoxLayout();head.addWidget(label("AGENTS",True));head.addStretch()
         if self.filter!="all" or self.host_filter!="all":
             head.addWidget(button("Tous",self.clear_filters))
@@ -266,6 +283,21 @@ class Monitor(QWidget):
         l.addWidget(label("● Dernier contrôle "+self.last+" · "+str(connected)+"/"+str(expected)+" hôtes",color=COLORS[health]))
         self.setFixedSize(460,620)
         if self.size()!=old_size and self.isVisible():self.dock_top()
+    def update_collector(self,name):
+        if name in self.remote_pending or self.dialog_open:return
+        host=next((h for h in self.cfg["hosts"] if h["name"]==name),None)
+        if not host:return
+        if self.message("Mise à jour du collecteur","Mettre à jour "+name+" depuis GitHub et redémarrer son collecteur ? Les agents Hermes ne sont pas redémarrés.",QMessageBox.Icon.Question)!=QMessageBox.StandardButton.Yes:return
+        token,accepted=self.input_text(self,"Autorisation de mise à jour","Token de mise à jour du collecteur (distinct du token de lecture)",QLineEdit.EchoMode.Password)
+        if not accepted or not token.strip():return
+        self.remote_pending.add(name);self.remote_results.pop(name,None);self.render()
+        def worker():
+            try:
+                remote_update(host["url"],token.strip(),host["pin"])
+                self.q.put(("collector_update",(name,"Demande acceptée")))
+            except Exception as e:
+                self.q.put(("collector_update",(name,"Échec : "+str(e)[:100])))
+        threading.Thread(target=worker,daemon=True).start()
     def clear_filters(self):
         self.filter=self.host_filter="all";self.render()
     def refresh(self):self.next_poll=0
@@ -297,6 +329,9 @@ class Monitor(QWidget):
                     if "data" in r:self.cache[h]=r["data"]
                 self.cache={h:d for h,d in self.cache.items() if h in val}
                 self.alerts()
+                if not self.dialog_open:self.render()
+            elif kind=="collector_update":
+                name,msg=val;self.remote_pending.discard(name);self.remote_results[name]=msg;self.refresh()
                 if not self.dialog_open:self.render()
             elif kind=="update":
                 self.update_busy=False;old=self.update;self.update=val[0]
