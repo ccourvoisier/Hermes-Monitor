@@ -214,7 +214,8 @@ class Monitor(QWidget):
             if key in self.expanded:
                 if r["stale"]:cl.addWidget(label("Dernier instantané : "+str(r["checked_at"]),True))
                 cl.addWidget(label("Gateway : "+a["gateway"]+(" (partagé)" if a["shared"] else "")))
-                cl.addWidget(label("Activité : "+("inconnue" if a["active"] is None else str(a["active"]))))
+                activity=("non détaillée (gateway partagé)" if a["shared"] else "inconnue") if a["active"] is None else str(a["active"])
+                cl.addWidget(label("Activité : "+activity))
                 if r["level"]=="idle":
                     w=label("Aucun gateway ni cron observé. Profil potentiellement utilisé à la demande ; disponibilité non vérifiée.",True);w.setWordWrap(True);cl.addWidget(w)
                 for platform in a.get("platforms",[]):

@@ -45,7 +45,7 @@ Si le script échoue, lire l'erreur et corriger avant de relancer. Le PC n'exéc
 ## Désinstallation
 Quitter le widget via l'icône de notification. Sur la VM, arrêter puis supprimer la tâche HermesMonitorCollector. Supprimer le raccourci de démarrage automatique puis le dossier Git. Les paramètres restent conservés dans %LOCALAPPDATA%\HermesMonitor.
 
-## Interface v0.4.5 (PySide6)
+## Interface v0.4.6 (PySide6)
 Trois modes : hyperréduit (150 × 24 px par défaut, quatre compteurs colorés), bandeau texte et panneau permanent avec cartes filtrables. Les zéros sont grisés ; le point indique l'état des hôtes/collecte. Une activité non observable et les agents d'un hôte hors ligne sont classés Attention. Les dernières données sont conservées en mémoire pendant la session du widget, signalées obsolètes. Les paramètres graphiques sont configurables. Survol optionnel, clic pour filtrer, retour automatique optionnel. L'historique persistant et la détection de durée d'exécution ne sont pas inclus dans cette version.
 
 ## Diagnostic de démarrage
@@ -57,3 +57,5 @@ Depuis les paramètres, la vérification Git affiche sa progression, son résult
 Un gateway vivant mais dégradé est signalé en Attention, sauf si un cron est en échec ou en retard (Erreur). Les cartes détaillent les états et codes techniques des plateformes, sans messages d'erreur bruts ni secrets. Un profil nommé sans trace de gateway ni cron est Non supervisé, et non présumé opérationnel. Ce statut est visible dans le panneau détaillé ; les quatre compteurs hyperréduits restent inchangés. Pour obtenir les nouveaux détails sur une VM, mettre aussi à jour son collecteur. Les dates de cron sont affichées dans le fuseau local du widget.
 
 Les confirmations, messages et saisies s'ouvrent au premier plan du widget, y compris en panneau permanent. La réduction automatique est suspendue pendant les dialogues.
+
+Pour un profil servi par un gateway partagé vivant, l'absence de compteur d'activité individuel ne déclenche pas d'alerte si le collecteur remonte OK et que les crons sont lisibles. OK signifie ici qu'aucune anomalie n'est détectée sur les composants observés, pas que le modèle ou le profil a été testé par une requête IA. Les anomalies de plateforme, les crons en échec et les hôtes hors ligne restent signalés.

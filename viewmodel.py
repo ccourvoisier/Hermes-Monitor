@@ -16,7 +16,10 @@ def rows(records, cache):
                 from core import cron_failed
                 if not cron_failed(a.get("jobs",[])):level="warning"
             level="warning" if stale or level not in LABELS else level
-            if level=="ok" and a.get("active") is None:
+            # Shared gateways expose aggregate activity, not per-profile activity.
+            # Missing per-profile telemetry alone is not a fault when the shared gateway is live.
+            shared_live=a.get("shared") is True and a.get("gateway")=="running" and a.get("cron_readable") is True
+            if level=="ok" and a.get("active") is None and not shared_live:
                 level="warning"
             result.append(dict(host=host,agent=a,level=level,stale=stale,checked_at=d.get("checked_at")))
     return sorted(result,key=lambda r:(list(LABELS).index(r["level"]),r["host"],r["agent"]["name"]))
