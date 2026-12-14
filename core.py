@@ -1,5 +1,5 @@
 """Read-only Hermes probes. Never return prompts, logs, credentials or command lines."""
-import os, json, socket, time, ssl, hashlib, http.client, hmac
+import os, json, socket, time, ssl, hashlib, http.client, hmac, re
 from pathlib import Path
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
@@ -100,6 +100,35 @@ def health(port):
             return "ok" if c.getresponse().status==200 else "error"
         finally: c.close()
     except (OSError,ValueError,http.client.HTTPException): return "unreachable"
+def platform_summary(rt, name, shared):
+    """Expose only platform identifiers, state and machine-readable error codes."""
+    raw=rt.get("platforms")
+    if not isinstance(raw,dict):return []
+    result=[]
+    for key,p in raw.items():
+        if not isinstance(key,str) or not isinstance(p,dict):continue
+        if shared:
+            prefix=name+":"
+            if not key.startswith(prefix):continue
+            key=key[len(prefix):]
+        elif ":" in key:continue
+        if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,60}",key):continue
+        state=p.get("state")
+        code=p.get("error_code")
+        state=state if isinstance(state,str) and re.fullmatch(r"[a-zA-Z0-9_.-]{1,40}",state) else "unknown"
+        code=code if isinstance(code,str) and re.fullmatch(r"[a-zA-Z0-9_.-]{1,100}",code) else ""
+        result.append(dict(name=key,state=state,error_code=code,needs_attention=p.get("needs_attention") is True))
+    return result
+def cron_failed(tasks):
+    return any(t["enabled"] and (t["overdue"] or t["last_status"] in ("error","failed","delivery_failed","timeout")) for t in tasks)
+def classify(status, tasks, valid, active, platforms, no_runtime=False):
+    if status in ("stopped","startup_failed") or cron_failed(tasks):return "error"
+    if status=="degraded" or any(p["needs_attention"] or p["state"] in ("fatal","error","failed","degraded") for p in platforms):return "warning"
+    if not valid:return "unknown"
+    if status=="unknown" and no_runtime and not tasks:return "idle"
+    if status!="running":return "unknown"
+    if active or any(t["state"]=="running" for t in tasks):return "active"
+    return "ok"
 def snapshot(root=HOME, proxy_port=0):
     root=Path(root)
     dirs=profile_dirs(root)
@@ -110,20 +139,18 @@ def snapshot(root=HOME, proxy_port=0):
     for name,p in dirs:
         status,rt=gateway(p)
         shared=False
-        if name!="default" and status in ("unknown","stopped") and default_status=="running" and name in served:
-            status="running"; shared=True
+        if name!="default" and status in ("unknown","stopped") and default_status in ("running","degraded") and name in served:
+            status="running"; shared=True;rt=default_rt
         tasks,valid=jobs(p)
         active=rt.get("active_agents") if not shared else None
         active=active if isinstance(active,int) and active>=0 else None
         if shared: active=None
-        if status!="running": active=None
-        if status in ("stopped","degraded","startup_failed") or any(t["enabled"] and (t["overdue"] or t["last_status"] in ("error","failed","delivery_failed","timeout")) for t in tasks):
-            level="error"
-        elif not valid or status!="running": level="unknown"
-        elif active or any(t["state"]=="running" for t in tasks): level="active"
-        else: level="ok"
+        if status not in ("running","degraded"): active=None
+        platforms=platform_summary(rt,name,shared) if status in ("running","degraded") else []
+        no_runtime=not any((p/f).exists() for f in ("gateway.pid","gateway_state.json","gateway/gateway.pid","gateway/gateway_state.json"))
+        level=classify(status,tasks,valid,active,platforms,no_runtime and name!="default")
         agents.append(dict(name=name,gateway=status,shared=shared,active=active,level=level,cron_readable=valid,jobs=tasks,
-                           version=safe(rt.get("code_version"),40)))
+                           platforms=platforms,version=safe(rt.get("code_version"),40)))
     try:
         sessions=len(psutil.users())
     except (OSError,psutil.Error): sessions=None

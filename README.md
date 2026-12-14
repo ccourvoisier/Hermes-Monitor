@@ -1,4 +1,4 @@
-# Hermes Monitor v0.4.3
+# Hermes Monitor v0.4.4
 
 Widget Windows de supervision Hermes, local et distant, en Python. Aucun installateur EXE, aucune inférence IA.
 
@@ -19,8 +19,11 @@ launch.bat
 
 [Documentation complète](INSTALL.md). Les anciennes releases EXE éventuelles sont historiques et ne sont plus le canal de mise à jour.
 
-## Interface v0.4.3 (PySide6)
+## Interface v0.4.4 (PySide6)
 Trois modes : hyperréduit (150 × 24 px par défaut, quatre compteurs colorés), bandeau texte et panneau permanent avec cartes filtrables. Les zéros sont grisés ; le point indique l'état des hôtes/collecte. Une activité non observable et les agents d'un hôte hors ligne sont classés Attention. Les dernières données sont conservées en mémoire pendant la session du widget, signalées obsolètes. Les paramètres graphiques sont configurables. Survol optionnel, clic pour filtrer, retour automatique optionnel. L'historique persistant et la détection de durée d'exécution ne sont pas inclus dans cette version.
 
 ## Diagnostic de démarrage
 Si le widget ne s'affiche pas, exécuter `debug.bat` dans le dossier du dépôt. La console affiche les erreurs Python, contrairement à `launch.bat` qui lance pythonw.exe.
+
+## États de supervision
+Un gateway vivant mais dégradé est signalé en Attention, sauf si un cron est en échec ou en retard (Erreur). Les cartes détaillent les états et codes techniques des plateformes, sans messages d'erreur bruts ni secrets. Un profil nommé sans trace de gateway ni cron est Non supervisé, et non présumé opérationnel. Ce statut est visible dans le panneau détaillé ; les quatre compteurs hyperréduits restent inchangés. Pour obtenir les nouveaux détails sur une VM, mettre aussi à jour son collecteur. Les dates de cron sont affichées dans le fuseau local du widget.

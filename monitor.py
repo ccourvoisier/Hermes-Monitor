@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QApplication,QWidget,QFrame,QLabel,QPushButton,QH
 from core import DATA, HOME, read, write, snapshot, remote
 from updater import check_update as git_check
 from version import VERSION
-from viewmodel import LABELS,COLORS,rows,counts,health_state
+from viewmodel import LABELS,COLORS,rows,counts,health_state,local_date
 
 CONFIG=DATA/"settings.json"
 DEFAULT=dict(mode="hyper",position="+40+40",mini_width=150,mini_height=24,mini_font=11,opacity=1.0,
@@ -163,6 +163,7 @@ class Monitor(QWidget):
             brand=button("",lambda:self.set_mode("panel"),"Hermes Monitor")
             brand.setIcon(icon());brand.setObjectName("mini");brand.setFixedWidth(20);l.addWidget(brand)
             for k,name in LABELS.items():
+                if k=="idle":continue
                 b=button(str(nums[k]),lambda k=k:self.select(k),name+" : "+str(nums[k]));b.setObjectName("mini")
                 b.setStyleSheet("color:"+(COLORS[k] if nums[k] else "#59616d")+";font-size:"+str(self.cfg["mini_font"])+"px;")
                 b.setMinimumWidth(15);l.addWidget(b,1)
@@ -174,6 +175,7 @@ class Monitor(QWidget):
             l.setContentsMargins(7,3,7,3)
             b=button("H",lambda:self.set_mode("panel"));l.addWidget(b)
             for k,name in LABELS.items():
+                if k=="idle":continue
                 b=button(f"{nums[k]} {name.lower()}",lambda k=k:self.select(k));b.setStyleSheet("color:"+(COLORS[k] if nums[k] else "#59616d"));l.addWidget(b)
             l.addWidget(label(f"● {connected}/{expected}",color=COLORS[health]));l.addWidget(label(self.last,True))
             l.addWidget(button("⌄",lambda:self.set_mode("panel")));l.addWidget(button("−",lambda:self.set_mode("hyper")))
@@ -184,7 +186,7 @@ class Monitor(QWidget):
         l.addLayout(header)
         filters=QHBoxLayout()
         for k,name in LABELS.items():
-            b=button(f"{nums[k]}  {name}",lambda k=k:self.select(k));b.setCheckable(True);b.setChecked(self.filter==k);b.setStyleSheet("color:"+COLORS[k]);filters.addWidget(b)
+            b=button(f"{nums[k]}  {name if k!='idle' else 'N/S'}",lambda k=k:self.select(k));b.setToolTip(name);b.setCheckable(True);b.setChecked(self.filter==k);b.setStyleSheet("color:"+COLORS[k]);filters.addWidget(b)
         l.addLayout(filters)
         if self.update:l.addWidget(button("Nouvelle version "+self.update[0]+" — Mettre à jour",self.open_update))
         l.addWidget(label(f"INFRASTRUCTURE · {connected}/{expected} hôtes connectés",True))
@@ -213,11 +215,18 @@ class Monitor(QWidget):
                 if r["stale"]:cl.addWidget(label("Dernier instantané : "+str(r["checked_at"]),True))
                 cl.addWidget(label("Gateway : "+a["gateway"]+(" (partagé)" if a["shared"] else "")))
                 cl.addWidget(label("Activité : "+("inconnue" if a["active"] is None else str(a["active"]))))
+                if r["level"]=="idle":
+                    w=label("Aucun gateway ni cron observé. Profil potentiellement utilisé à la demande ; disponibilité non vérifiée.",True);w.setWordWrap(True);cl.addWidget(w)
+                for platform in a.get("platforms",[]):
+                    issue=platform.get("needs_attention") or platform.get("state") in ("fatal","error","failed","degraded")
+                    line=platform["name"]+" · "+platform["state"]
+                    if platform.get("error_code"):line+=" · "+platform["error_code"]
+                    w=label(line,color=COLORS["warning"] if issue else "#c4cfdd");w.setWordWrap(True);cl.addWidget(w)
                 if not a["cron_readable"]:cl.addWidget(label("Cron illisible",color=COLORS["warning"]))
                 for j in a["jobs"]:
                     err=j["enabled"] and (j["overdue"] or j["last_status"] in ("failed","error","delivery_failed","timeout"))
                     cl.addWidget(label(j["name"]+" · "+("En retard" if j["overdue"] else j["state"]),color=COLORS["error"] if err and not r["stale"] else "#c4cfdd"))
-                    w=label("Dernier : "+(j["last_run_at"] or "—")+" "+j["last_status"]+"\nProchain : "+(j["next_run_at"] or "—"),True);w.setWordWrap(True);cl.addWidget(w)
+                    w=label("Dernier : "+local_date(j["last_run_at"])+" "+j["last_status"]+"\nProchain : "+local_date(j["next_run_at"]),True);w.setWordWrap(True);cl.addWidget(w)
             bl.addWidget(card)
         if not shown:bl.addWidget(label("Aucun agent correspondant." if self.records else "Collecte en cours…",True))
         bl.addStretch();scroll.setWidget(body);l.addWidget(scroll,1)
@@ -235,8 +244,10 @@ class Monitor(QWidget):
             if "error" in r:current[h]="Hôte inaccessible";continue
             d=r["data"]
             if d.get("proxy") in ("error","unreachable"):current[h+"/HTTP"]="Service HTTP local inaccessible"
-            for a in d["agents"]:
-                if a["level"]=="error":current[h+"/"+a["name"]]="Erreur gateway ou cron"
+            for entry in rows({h:r},{}):
+                a=entry["agent"];display=entry["level"]
+                if display=="error":current[h+"/"+a["name"]]="Erreur gateway ou cron"
+                elif display=="warning" and a.get("gateway")=="degraded":current[h+"/"+a["name"]]="Gateway opérationnel mais dégradé"
         for k,v in current.items():
             if self.previous.get(k)!=v:self.notify("Hermes Monitor",k+" — "+v)
         for k in self.previous.keys()-current.keys():
