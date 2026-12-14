@@ -100,6 +100,29 @@ def health(port):
             return "ok" if c.getresponse().status==200 else "error"
         finally: c.close()
     except (OSError,ValueError,http.client.HTTPException): return "unreachable"
+def platform_is_previous_run(rt, platform):
+    """Only discard records with positive evidence of an earlier gateway incarnation."""
+    pid=rt.get("pid")
+    writer=platform.get("writer_pid")
+    if isinstance(pid,int) and pid>0 and isinstance(writer,int) and writer>0 and writer!=pid:
+        return True
+    start=rt.get("start_time")
+    old_start=platform.get("writer_start_time")
+    if isinstance(start,(int,float)) and isinstance(old_start,(int,float)) and start>0 and old_start>0:
+        if os.name=="nt":
+            if start>=100_000_000_000:start/=100
+            if old_start>=100_000_000_000:old_start/=100
+            if start>1_000_000_000 and old_start>1_000_000_000 and abs(start-old_start)>3:return True
+        elif abs(start-old_start)>200:return True
+    # Legacy snapshots may only contain a platform timestamp. Compare against
+    # the live gateway's creation time, not the snapshot's last update.
+    updated=iso(platform.get("updated_at"))
+    if updated is not None and isinstance(pid,int) and pid>0:
+        try:
+            born=psutil.Process(pid).create_time()
+            if updated.timestamp()<born-3:return True
+        except (psutil.Error,OSError,ValueError,OverflowError):pass
+    return False
 def platform_summary(rt, name, shared):
     """Expose only platform identifiers, state and machine-readable error codes."""
     raw=rt.get("platforms")
@@ -107,6 +130,7 @@ def platform_summary(rt, name, shared):
     result=[]
     for key,p in raw.items():
         if not isinstance(key,str) or not isinstance(p,dict):continue
+        if platform_is_previous_run(rt,p):continue
         if shared:
             prefix=name+":"
             if not key.startswith(prefix):continue
