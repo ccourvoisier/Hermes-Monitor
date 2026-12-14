@@ -78,7 +78,7 @@ class Monitor(QWidget):
         if self.cfg["mode"] not in ("hyper","normal","panel"):self.cfg["mode"]="hyper"
         self.mode=self.cfg["mode"];self.temporary=False;self.filter="all";self.host_filter="all";self.expanded=set()
         self.records={};self.cache={};self.previous={};self.last="—";self.q=queue.Queue();self.busy=False
-        self.update=None;self.update_busy=False;self.next_poll=0;self.drag=None;self.exiting=False;self.dialog_open=False
+        self.update=None;self.update_busy=False;self.update_manual=False;self.update_error=None;self.update_checked=False;self.settings_update_widgets=None;self.next_poll=0;self.drag=None;self.exiting=False;self.dialog_open=False
         self.setWindowTitle("Hermes Monitor "+VERSION);self.setWindowIcon(icon())
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.layout_root=QVBoxLayout(self);self.layout_root.setContentsMargins(0,0,0,0)
@@ -252,14 +252,23 @@ class Monitor(QWidget):
                 for h,r in val.items():
                     if "data" in r:self.cache[h]=r["data"]
                 self.cache={h:d for h,d in self.cache.items() if h in val}
-                self.alerts();self.render()
+                self.alerts()
+                if not self.dialog_open:self.render()
             elif kind=="update":
-                self.update_busy=False;old=self.update;self.update=val[0];self.render()
+                self.update_busy=False;old=self.update;self.update=val[0]
+                self.update_checked=True;self.update_error=None
+                manual=self.update_manual;self.update_manual=False
+                self.sync_update_widgets()
+                if not self.dialog_open:self.render()
                 if self.update and self.update!=old:self.notify("Hermes Monitor","Version "+self.update[0]+" disponible")
-                if val[1] and not self.update:QMessageBox.information(self,"Mise à jour","Dernière version installée.")
+                if manual and not self.dialog_open:
+                    if self.update:self.open_update()
+                    else:QMessageBox.information(self,"Mise à jour","Dernière version installée.")
             elif kind=="update_error":
-                self.update_busy=False
-                if val[1]:QMessageBox.warning(self,"Mise à jour",val[0])
+                self.update_busy=False;self.update_error=val[0];self.update_checked=True
+                manual=self.update_manual;self.update_manual=False
+                self.sync_update_widgets()
+                if manual and not self.dialog_open:QMessageBox.warning(self,"Mise à jour",val[0])
         if not self.busy and time.monotonic()>=self.next_poll:
             self.busy=True;cfg=json.loads(json.dumps(self.cfg))
             def worker():
@@ -267,10 +276,24 @@ class Monitor(QWidget):
                 except Exception as e:r={"LOCAL":{"error":type(e).__name__}}
                 self.q.put(("data",r))
             threading.Thread(target=worker,daemon=True).start()
+    def sync_update_widgets(self):
+        if self.settings_update_widgets is None:return
+        status,check,install=self.settings_update_widgets
+        check.setEnabled(not self.update_busy)
+        install.setEnabled(not self.update_busy and self.update is not None and not self.update_error)
+        if self.update_busy:status.setText("Recherche sur GitHub en cours…")
+        elif self.update_error:status.setText("Échec de la vérification : "+self.update_error)
+        elif self.update:status.setText("Nouvelle version disponible : "+self.update[0])
+        elif self.update_checked:status.setText("Dernière version installée.")
+        else:status.setText("Version installée : "+VERSION)
     def check_update(self,manual=False):
-        if self.update and manual:self.open_update();return
-        if self.update_busy:return
-        self.update_busy=True
+        if manual and not self.dialog_open and self.update and not self.update_error and not self.update_busy:
+            self.open_update();return
+        if manual:self.update_manual=True
+        if self.update_busy:
+            self.sync_update_widgets();return
+        self.update_busy=True;self.update_error=None
+        self.sync_update_widgets()
         def worker():
             try:self.q.put(("update",(git_check(),manual)))
             except Exception as e:self.q.put(("update_error",(str(e),manual)))
@@ -286,8 +309,10 @@ class Monitor(QWidget):
         except Exception as e:QMessageBox.warning(self,"Mise à jour",str(e));return
         self.quit_app()
     def settings(self):
-        self.dialog_open=True
+        if self.dialog_open:return
+        self.dialog_open=True;self.collapse_timer.stop();self.hover_timer.stop()
         dlg=QDialog(self);dlg.setWindowTitle("Paramètres Hermes Monitor");dlg.setMinimumWidth(460)
+        dlg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint,bool(self.cfg["always_on_top"]))
         layout=QVBoxLayout(dlg);form=QFormLayout();layout.addLayout(form);widgets={}
         for k,t,lo,hi in (("mini_width","Largeur hyperréduite",110,1200),("mini_height","Hauteur hyperréduite",20,80),("mini_font","Taille police",8,22),("interval","Fréquence (secondes)",10,600),("proxy_port","Port HTTP /health (0 = désactivé)",0,65535)):
             w=QSpinBox();w.setRange(lo,hi);w.setValue(int(self.cfg[k]));form.addRow(t,w);widgets[k]=w
@@ -312,14 +337,30 @@ class Monitor(QWidget):
         def remove():
             if lb.currentRow()>=0:hosts.pop(lb.currentRow());draw()
         draw();r=QHBoxLayout();r.addWidget(button("Ajouter",add));r.addWidget(button("Supprimer",remove));layout.addLayout(r)
-        layout.addWidget(button("Vérifier les mises à jour",lambda:self.check_update(True)))
+        layout.addWidget(label("MISES À JOUR",True))
+        status=label("",True);status.setWordWrap(True);layout.addWidget(status)
+        update_row=QHBoxLayout()
+        check=button("Vérifier les mises à jour",lambda:self.check_update(True));update_row.addWidget(check)
+        install_requested=False
+        def request_install():
+            nonlocal install_requested
+            install_requested=True;dlg.accept()
+        install=button("Mettre à jour et redémarrer",request_install);update_row.addWidget(install)
+        layout.addLayout(update_row)
+        self.settings_update_widgets=(status,check,install);self.sync_update_widgets()
         bb=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel);bb.accepted.connect(dlg.accept);bb.rejected.connect(dlg.reject);layout.addWidget(bb)
-        accepted=dlg.exec()==QDialog.DialogCode.Accepted;self.dialog_open=False
+        accepted=dlg.exec()==QDialog.DialogCode.Accepted
+        self.settings_update_widgets=None;self.dialog_open=False
+        # A manually requested result must not create a surprise modal after closing settings.
+        self.update_manual=False
         if accepted:
             for k,w in widgets.items():
                 self.cfg[k]=w.isChecked() if isinstance(w,QCheckBox) else w.text() if isinstance(w,QLineEdit) else w.value()
             self.cfg["hosts"]=hosts;self.save();self.set_flags();self.show();self.refresh();self.render()
-        if self.temporary and self.cfg["collapse"]:self.collapse_timer.start(650)
+        else:self.render()
+        if install_requested and accepted:
+            QTimer.singleShot(0,self.open_update)
+        elif self.temporary and self.cfg["collapse"]:self.collapse_timer.start(650)
 def main():
     app=QApplication(sys.argv);app.setQuitOnLastWindowClosed(False);app.setStyleSheet(STYLE)
     w=Monitor();w.show();return app.exec()
