@@ -59,8 +59,14 @@ def gateway(path):
         if "hermes" not in cmd or "gateway" not in cmd:
             return ("unknown", rt)
         start = rec.get("start_time")
-        if isinstance(start,(int,float)) and start > 1000000000 and abs(proc.create_time()-start)>3:
-            return ("stopped", rt)
+        # Hermes uses epoch centiseconds on Windows in newer versions;
+        # older records can contain epoch seconds. Compare in the same unit.
+        if isinstance(start,(int,float)) and not isinstance(start,bool):
+            if os.name == "nt" and start >= 100_000_000_000:
+                start = start / 100
+            if (os.name == "nt" or 1_000_000_000 <= start < 100_000_000_000) and start > 1_000_000_000:
+                if abs(proc.create_time()-start)>3:
+                    return ("stopped", rt)
         if rt.get("pid") == pid and rt.get("gateway_state") in ("starting","degraded","startup_failed","stopping"):
             return (rt["gateway_state"],rt)
         return ("running", rt if rt.get("pid")==pid else {})
