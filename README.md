@@ -1,4 +1,4 @@
-# Hermes Monitor v0.4.8
+# Hermes Monitor v0.4.9
 
 Widget Windows de supervision Hermes, local et distant, en Python. Aucun installateur EXE, aucune inférence IA.
 
@@ -19,7 +19,7 @@ launch.bat
 
 [Documentation complète](INSTALL.md). Les anciennes releases EXE éventuelles sont historiques et ne sont plus le canal de mise à jour.
 
-## Interface v0.4.8 (PySide6)
+## Interface v0.4.9 (PySide6)
 Trois modes : hyperréduit (150 × 24 px par défaut, quatre compteurs colorés), bandeau texte et panneau permanent avec cartes filtrables. Les zéros sont grisés ; le point indique l'état des hôtes/collecte. Une activité non observable et les agents d'un hôte hors ligne sont classés Attention. Les dernières données sont conservées en mémoire pendant la session du widget, signalées obsolètes. Les paramètres graphiques sont configurables. Survol optionnel, clic pour filtrer, retour automatique optionnel. L'historique persistant et la détection de durée d'exécution ne sont pas inclus dans cette version.
 
 ## Diagnostic de démarrage
@@ -27,3 +27,6 @@ Si le widget ne s'affiche pas, exécuter `debug.bat` dans le dossier du dépôt.
 
 ## États de supervision
 Un gateway vivant mais dégradé est signalé en Attention, sauf si un cron est en échec ou en retard (Erreur). Les cartes détaillent les états et codes techniques des plateformes, sans messages d'erreur bruts ni secrets. Un profil nommé sans trace de gateway ni cron est Non supervisé, et non présumé opérationnel. Ce statut est visible dans le panneau détaillé ; les quatre compteurs hyperréduits restent inchangés. Pour obtenir les nouveaux détails sur une VM, mettre aussi à jour son collecteur. Les dates de cron sont affichées dans le fuseau local du widget.
+
+## Ancrage automatique
+Par défaut, le widget s'ancre en haut de l'écran choisi (position précédente ou écran principal). Sous Windows, il recherche les fenêtres visibles de type widget/topmost ou bandeau fin près du bord supérieur, y compris les applications lancées après lui. Il se place à côté, avec un espacement de 6 pixels logiques, à droite si possible, à gauche sinon ; si aucun emplacement horizontal ne convient, une rangée inférieure est recherchée. Les applications maximisées ordinaires sont ignorées. Aucune fenêtre tierce n'est déplacée. L'ancrage s'adapte aux trois modes, sans déplacer périodiquement le widget pendant son survol ni un dialogue. Un déplacement manuel désactive l'ancrage ; le réactiver dans Paramètres ou depuis le menu de notification « Ancrer en haut automatiquement ». La détection repose sur les fenêtres accessibles au bureau Windows courant, et reste une heuristique (notamment pour les overlays atypiques).

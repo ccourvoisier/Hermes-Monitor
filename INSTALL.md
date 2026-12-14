@@ -45,7 +45,7 @@ Si le script échoue, lire l'erreur et corriger avant de relancer. Le PC n'exéc
 ## Désinstallation
 Quitter le widget via l'icône de notification. Sur la VM, arrêter puis supprimer la tâche HermesMonitorCollector. Supprimer le raccourci de démarrage automatique puis le dossier Git. Les paramètres restent conservés dans %LOCALAPPDATA%\HermesMonitor.
 
-## Interface v0.4.8 (PySide6)
+## Interface v0.4.9 (PySide6)
 Trois modes : hyperréduit (150 × 24 px par défaut, quatre compteurs colorés), bandeau texte et panneau permanent avec cartes filtrables. Les zéros sont grisés ; le point indique l'état des hôtes/collecte. Une activité non observable et les agents d'un hôte hors ligne sont classés Attention. Les dernières données sont conservées en mémoire pendant la session du widget, signalées obsolètes. Les paramètres graphiques sont configurables. Survol optionnel, clic pour filtrer, retour automatique optionnel. L'historique persistant et la détection de durée d'exécution ne sont pas inclus dans cette version.
 
 ## Diagnostic de démarrage
@@ -61,3 +61,6 @@ Les confirmations, messages et saisies s'ouvrent au premier plan du widget, y co
 Pour un profil servi par un gateway partagé vivant, l'absence de compteur d'activité individuel ne déclenche pas d'alerte si le collecteur remonte OK et que les crons sont lisibles. OK signifie ici qu'aucune anomalie n'est détectée sur les composants observés, pas que le modèle ou le profil a été testé par une requête IA. Les anomalies de plateforme, les crons en échec et les hôtes hors ligne restent signalés.
 
 Les états de plateformes dont le PID émetteur, l'identité de démarrage ou l'horodatage prouvent qu'ils appartiennent à une exécution précédente du gateway sont ignorés. Sans preuve, les alertes sont conservées. Le fichier Hermes n'est jamais modifié.
+
+## Ancrage automatique
+Par défaut, le widget s'ancre en haut de l'écran choisi (position précédente ou écran principal). Sous Windows, il recherche les fenêtres visibles de type widget/topmost ou bandeau fin près du bord supérieur, y compris les applications lancées après lui. Il se place à côté, avec un espacement de 6 pixels logiques, à droite si possible, à gauche sinon ; si aucun emplacement horizontal ne convient, une rangée inférieure est recherchée. Les applications maximisées ordinaires sont ignorées. Aucune fenêtre tierce n'est déplacée. L'ancrage s'adapte aux trois modes, sans déplacer périodiquement le widget pendant son survol ni un dialogue. Un déplacement manuel désactive l'ancrage ; le réactiver dans Paramètres ou depuis le menu de notification « Ancrer en haut automatiquement ». La détection repose sur les fenêtres accessibles au bureau Windows courant, et reste une heuristique (notamment pour les overlays atypiques).

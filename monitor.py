@@ -11,11 +11,12 @@ from core import DATA, HOME, read, write, snapshot, remote
 from updater import check_update as git_check
 from version import VERSION
 from viewmodel import LABELS,COLORS,rows,counts,health_state,local_date
+from docking import Rect, free_position, native_docks
 
 CONFIG=DATA/"settings.json"
 DEFAULT=dict(mode="hyper",position="+40+40",mini_width=150,mini_height=24,mini_font=11,opacity=1.0,
              always_on_top=True,interval=30,local=True,home=str(HOME),proxy_port=0,hosts=[],notifications=True,
-             hover=True,collapse=True)
+             hover=True,collapse=True,auto_dock=True)
 STYLE="""
 QWidget { font-family: Segoe UI; font-size: 12px; color: #e8edf4; }
 QFrame#surface { background:#171d26; border:1px solid #38414e; border-radius:12px; }
@@ -78,7 +79,7 @@ class Monitor(QWidget):
         if self.cfg["mode"] not in ("hyper","normal","panel"):self.cfg["mode"]="hyper"
         self.mode=self.cfg["mode"];self.temporary=False;self.filter="all";self.host_filter="all";self.expanded=set()
         self.records={};self.cache={};self.previous={};self.last="—";self.q=queue.Queue();self.busy=False
-        self.update=None;self.update_busy=False;self.update_manual=False;self.update_error=None;self.update_checked=False;self.settings_update_widgets=None;self.next_poll=0;self.drag=None;self.exiting=False;self.dialog_open=False
+        self.update=None;self.update_busy=False;self.update_manual=False;self.update_error=None;self.update_checked=False;self.settings_update_widgets=None;self.next_poll=0;self.drag=None;self.drag_moved=False;self.exiting=False;self.dialog_open=False
         self.setWindowTitle("Hermes Monitor "+VERSION);self.setWindowIcon(icon())
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.layout_root=QVBoxLayout(self);self.layout_root.setContentsMargins(0,0,0,0)
@@ -91,7 +92,7 @@ class Monitor(QWidget):
         menu.addAction("Afficher / masquer",self.toggle_visibility)
         for k,t in (("hyper","Hyperréduit"),("normal","Bandeau texte"),("panel","Panneau permanent")):
             menu.addAction(t,lambda k=k:self.set_mode(k))
-        menu.addSeparator();menu.addAction("Actualiser",self.refresh);menu.addAction("Paramètres",self.settings)
+        menu.addSeparator();menu.addAction("Ancrer en haut automatiquement",self.enable_dock);menu.addAction("Actualiser",self.refresh);menu.addAction("Paramètres",self.settings)
         menu.addAction("Mise à jour",lambda:self.check_update(True));menu.addAction("Quitter",self.quit_app)
         self.tray.setContextMenu(menu);self.tray.activated.connect(lambda reason:self.toggle_visibility() if reason==QSystemTrayIcon.ActivationReason.Trigger else None);self.tray.show()
         self.hover_timer=QTimer(self);self.hover_timer.setSingleShot(True);self.hover_timer.timeout.connect(self.hover_expand)
@@ -99,9 +100,28 @@ class Monitor(QWidget):
         self.timer=QTimer(self);self.timer.timeout.connect(self.tick);self.timer.start(200)
         self.release_timer=QTimer(self);self.release_timer.timeout.connect(self.check_update);self.release_timer.start(6*3600*1000)
         QTimer.singleShot(1000,self.check_update)
+        self.dock_timer=QTimer(self);self.dock_timer.timeout.connect(self.periodic_dock);self.dock_timer.start(2500)
         self.render()
         if not any(s.availableGeometry().contains(self.pos()) for s in QApplication.screens()):
             self.move(QApplication.primaryScreen().availableGeometry().topLeft()+QPoint(40,40))
+        QTimer.singleShot(0,self,self.dock_top)
+        QTimer.singleShot(1200,self,self.periodic_dock)
+    def enable_dock(self):
+        self.cfg["auto_dock"]=True;self.dock_top();self.save()
+    def periodic_dock(self):
+        if self.isVisible() and not self.underMouse():self.dock_top()
+    def dock_top(self):
+        if not self.cfg["auto_dock"] or self.dialog_open or self.drag is not None or self.exiting:return
+        screen=QApplication.screenAt(self.frameGeometry().center()) or self.screen() or QApplication.primaryScreen()
+        if screen is None:return
+        def convert(q):return Rect(q.x(),q.y(),q.width(),q.height())
+        area=convert(screen.availableGeometry());full=convert(screen.geometry())
+        try:
+            occupied=native_docks(int(self.winId()),full,area)
+            target=free_position(area,self.width(),self.height(),occupied)
+        except (OSError,RuntimeError,ValueError):
+            return
+        if target is not None and (self.x(),self.y())!=target:self.move(*target)
     def set_flags(self):
         flags=Qt.WindowType.FramelessWindowHint|Qt.WindowType.Tool
         if self.cfg["always_on_top"]:flags|=Qt.WindowType.WindowStaysOnTopHint
@@ -111,18 +131,25 @@ class Monitor(QWidget):
         write(CONFIG,self.cfg)
     def toggle_visibility(self):
         if self.isVisible():self.save();self.hide()
-        else:self.show();self.raise_()
+        else:self.show();self.dock_top();self.raise_()
     def closeEvent(self,event):
         if self.exiting:event.accept()
         else:self.save();self.hide();event.ignore()
     def quit_app(self):
         self.save();self.exiting=True;self.tray.hide();QApplication.quit()
     def mousePressEvent(self,event):
-        if event.button()==Qt.MouseButton.LeftButton:self.drag=event.globalPosition().toPoint()-self.pos()
+        if event.button()==Qt.MouseButton.LeftButton:
+            self.drag=event.globalPosition().toPoint()-self.pos();self.drag_moved=False
     def mouseMoveEvent(self,event):
-        if self.drag is not None and event.buttons() & Qt.MouseButton.LeftButton:self.move(event.globalPosition().toPoint()-self.drag)
+        if self.drag is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            target=event.globalPosition().toPoint()-self.drag
+            if (target-self.pos()).manhattanLength()>0:
+                self.drag_moved=True;self.move(target)
     def mouseReleaseEvent(self,event):
-        if self.drag is not None:self.drag=None;self.save()
+        if self.drag is not None:
+            self.drag=None
+            if self.drag_moved:self.cfg["auto_dock"]=False
+            self.drag_moved=False;self.save()
     def enterEvent(self,event):
         self.collapse_timer.stop()
         if self.mode=="hyper" and self.cfg["hover"]:self.hover_timer.start(350)
@@ -153,6 +180,7 @@ class Monitor(QWidget):
             if item.widget():item.widget().hide();item.widget().deleteLater()
     def render(self):
         scroll_pos=self.agent_scroll.verticalScrollBar().value() if getattr(self,"agent_scroll",None) is not None else 0
+        old_size=self.size()
         self.agent_scroll=None;self.clear()
         items=rows(self.records,self.cache);nums=counts(items)
         expected=int(bool(self.cfg["local"]))+len(self.cfg["hosts"])
@@ -170,6 +198,7 @@ class Monitor(QWidget):
             dot=button("●",lambda:self.set_mode("panel"),f"Hôtes connectés : {connected}/{expected} · contrôle {self.last}")
             dot.setObjectName("mini");dot.setStyleSheet("color:"+COLORS[health]);dot.setFixedWidth(15);l.addWidget(dot)
             self.setFixedSize(max(110,int(self.cfg["mini_width"])),max(20,int(self.cfg["mini_height"])))
+            if self.size()!=old_size and self.isVisible():self.dock_top()
             return
         if self.mode=="normal":
             l.setContentsMargins(7,3,7,3)
@@ -179,7 +208,9 @@ class Monitor(QWidget):
                 b=button(f"{nums[k]} {name.lower()}",lambda k=k:self.select(k));b.setStyleSheet("color:"+(COLORS[k] if nums[k] else "#59616d"));l.addWidget(b)
             l.addWidget(label(f"● {connected}/{expected}",color=COLORS[health]));l.addWidget(label(self.last,True))
             l.addWidget(button("⌄",lambda:self.set_mode("panel")));l.addWidget(button("−",lambda:self.set_mode("hyper")))
-            self.setFixedSize(max(460,surface.sizeHint().width()),38);return
+            self.setFixedSize(max(460,surface.sizeHint().width()),38)
+            if self.size()!=old_size and self.isVisible():self.dock_top()
+            return
         header=QHBoxLayout();header.addWidget(label("HERMES MONITOR  v"+VERSION,color="#a9d8c6"));header.addStretch()
         for text,fn,tip in (("↻",self.refresh,"Actualiser"),("⚙",self.settings,"Paramètres"),("⌃",lambda:self.set_mode("normal"),"Bandeau"),("−",lambda:self.set_mode("hyper"),"Hyperréduit")):
             header.addWidget(button(text,fn,tip))
@@ -234,6 +265,7 @@ class Monitor(QWidget):
         QTimer.singleShot(0,lambda s=scroll,p=scroll_pos:s.verticalScrollBar().setValue(p) if self.agent_scroll is s else None)
         l.addWidget(label("● Dernier contrôle "+self.last+" · "+str(connected)+"/"+str(expected)+" hôtes",color=COLORS[health]))
         self.setFixedSize(460,620)
+        if self.size()!=old_size and self.isVisible():self.dock_top()
     def clear_filters(self):
         self.filter=self.host_filter="all";self.render()
     def refresh(self):self.next_poll=0
@@ -368,7 +400,7 @@ class Monitor(QWidget):
             w=QSpinBox();w.setRange(lo,hi);w.setValue(int(self.cfg[k]));form.addRow(t,w);widgets[k]=w
         w=QDoubleSpinBox();w.setRange(.4,1);w.setSingleStep(.05);w.setValue(float(self.cfg["opacity"]));form.addRow("Opacité",w);widgets["opacity"]=w
         w=QLineEdit(self.cfg["home"]);form.addRow("Répertoire Hermes local",w);widgets["home"]=w
-        for k,t in (("local","Surveiller ce PC"),("always_on_top","Toujours au premier plan"),("notifications","Notifications Windows"),("hover","Déployer au survol"),("collapse","Réduction automatique")):
+        for k,t in (("local","Surveiller ce PC"),("auto_dock","Ancrage automatique en haut (éviter les autres widgets)"),("always_on_top","Toujours au premier plan"),("notifications","Notifications Windows"),("hover","Déployer au survol"),("collapse","Réduction automatique")):
             w=QCheckBox(t);w.setChecked(self.cfg[k]);form.addRow(w);widgets[k]=w
         hosts=[dict(h) for h in self.cfg["hosts"]];lb=QListWidget();layout.addWidget(label("Collecteurs distants (HTTPS)",True));layout.addWidget(lb)
         def draw():
@@ -406,7 +438,7 @@ class Monitor(QWidget):
         if accepted:
             for k,w in widgets.items():
                 self.cfg[k]=w.isChecked() if isinstance(w,QCheckBox) else w.text() if isinstance(w,QLineEdit) else w.value()
-            self.cfg["hosts"]=hosts;self.save();self.set_flags();self.show();self.refresh();self.render()
+            self.cfg["hosts"]=hosts;self.save();self.set_flags();self.show();self.refresh();self.render();self.dock_top()
         else:self.render()
         if install_requested and accepted:
             QTimer.singleShot(0,self.open_update)

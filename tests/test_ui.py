@@ -21,7 +21,7 @@ class UiSmoke(unittest.TestCase):
                 w.select("error")
                 self.assertEqual(w.filter,"error")
             finally:
-                w.timer.stop();w.release_timer.stop();w.tray.hide();w.exiting=True;w.close()
+                w.timer.stop();w.release_timer.stop();w.dock_timer.stop();w.tray.hide();w.exiting=True;w.close()
     def test_update_status_inline(self):
         app=QApplication.instance() or QApplication([])
         with patch("monitor.read",return_value={}),patch("monitor.write"),patch("monitor.QSystemTrayIcon.show"):
@@ -47,7 +47,7 @@ class UiSmoke(unittest.TestCase):
                 self.assertIn("Git indisponible",status.text())
                 self.assertFalse(install.isEnabled())
             finally:
-                w.timer.stop();w.release_timer.stop();w.tray.hide();w.exiting=True;w.close()
+                w.timer.stop();w.release_timer.stop();w.dock_timer.stop();w.tray.hide();w.exiting=True;w.close()
     def test_confirmation_above_permanent_panel(self):
         app=QApplication.instance() or QApplication([])
         with patch("monitor.read",return_value={}),patch("monitor.write"),patch("monitor.QSystemTrayIcon.show"):
@@ -66,4 +66,21 @@ class UiSmoke(unittest.TestCase):
                 self.assertFalse(w.dialog_open)
                 self.assertEqual(w.mode,"panel")
             finally:
-                w.timer.stop();w.release_timer.stop();w.tray.hide();w.exiting=True;w.close()
+                w.timer.stop();w.release_timer.stop();w.dock_timer.stop();w.tray.hide();w.exiting=True;w.close()
+    def test_auto_docking_and_manual_override(self):
+        app=QApplication.instance() or QApplication([])
+        from docking import Rect
+        with patch("monitor.read",return_value={}),patch("monitor.write"),patch("monitor.QSystemTrayIcon.show"),patch("monitor.native_docks",return_value=[]):
+            w=Monitor()
+            try:
+                w.dock_top()
+                area=w.screen().availableGeometry()
+                self.assertEqual(w.y(),area.y())
+                w.cfg["auto_dock"]=False
+                w.move(area.x()+30,area.y()+40)
+                w.dock_top()
+                self.assertEqual(w.y(),area.y()+40)
+                w.enable_dock()
+                self.assertEqual(w.y(),area.y())
+            finally:
+                w.timer.stop();w.release_timer.stop();w.dock_timer.stop();w.tray.hide();w.exiting=True;w.close()
