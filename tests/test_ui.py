@@ -3,7 +3,8 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 import unittest
 from unittest.mock import patch
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QMessageBox
+from PySide6.QtCore import Qt, QTimer
 from monitor import Monitor
 class UiSmoke(unittest.TestCase):
     def test_modes(self):
@@ -36,7 +37,7 @@ class UiSmoke(unittest.TestCase):
                 w.next_poll=float("inf")
                 w.update_manual=True
                 w.q.put(("update",(("v9.0.0","abcdef"),True)))
-                with patch("monitor.QMessageBox.information") as info,patch.object(w,"open_update") as open_update:
+                with patch.object(w,"message") as info,patch.object(w,"open_update") as open_update:
                     w.tick()
                     info.assert_not_called();open_update.assert_not_called()
                 self.assertIn("v9.0.0",status.text())
@@ -45,5 +46,24 @@ class UiSmoke(unittest.TestCase):
                 w.tick()
                 self.assertIn("Git indisponible",status.text())
                 self.assertFalse(install.isEnabled())
+            finally:
+                w.timer.stop();w.release_timer.stop();w.tray.hide();w.exiting=True;w.close()
+    def test_confirmation_above_permanent_panel(self):
+        app=QApplication.instance() or QApplication([])
+        with patch("monitor.read",return_value={}),patch("monitor.write"),patch("monitor.QSystemTrayIcon.show"):
+            w=Monitor()
+            try:
+                w.set_mode("panel")
+                w.update=("v9.0.0","abcdef")
+                observed=[]
+                def reject(box):
+                    observed.append((bool(box.windowFlags() & Qt.WindowType.WindowStaysOnTopHint), box.windowModality(), w.dialog_open))
+                    return QMessageBox.StandardButton.No
+                with patch.object(QMessageBox,"exec",reject),patch("monitor.subprocess.Popen") as popen:
+                    w.open_update()
+                    popen.assert_not_called()
+                self.assertEqual(observed,[(True,Qt.WindowModality.ApplicationModal,True)])
+                self.assertFalse(w.dialog_open)
+                self.assertEqual(w.mode,"panel")
             finally:
                 w.timer.stop();w.release_timer.stop();w.tray.hide();w.exiting=True;w.close()

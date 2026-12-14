@@ -274,12 +274,12 @@ class Monitor(QWidget):
                 if self.update and self.update!=old:self.notify("Hermes Monitor","Version "+self.update[0]+" disponible")
                 if manual and not self.dialog_open:
                     if self.update:self.open_update()
-                    else:QMessageBox.information(self,"Mise à jour","Dernière version installée.")
+                    else:self.message("Mise à jour","Dernière version installée.")
             elif kind=="update_error":
                 self.update_busy=False;self.update_error=val[0];self.update_checked=True
                 manual=self.update_manual;self.update_manual=False
                 self.sync_update_widgets()
-                if manual and not self.dialog_open:QMessageBox.warning(self,"Mise à jour",val[0])
+                if manual and not self.dialog_open:self.message("Mise à jour",val[0],QMessageBox.Icon.Warning)
         if not self.busy and time.monotonic()>=self.next_poll:
             self.busy=True;cfg=json.loads(json.dumps(self.cfg))
             def worker():
@@ -309,15 +309,47 @@ class Monitor(QWidget):
             try:self.q.put(("update",(git_check(),manual)))
             except Exception as e:self.q.put(("update_error",(str(e),manual)))
         threading.Thread(target=worker,daemon=True).start()
+    def exec_foreground(self,dialog):
+        """Keep modal children above the frameless always-on-top monitor."""
+        previous=self.dialog_open
+        self.dialog_open=True
+        self.hover_timer.stop();self.collapse_timer.stop()
+        dialog.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint,bool(self.cfg["always_on_top"]))
+        dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
+        dialog.show();dialog.raise_();dialog.activateWindow()
+        def focus():
+            if dialog.isVisible():
+                dialog.raise_();dialog.activateWindow()
+        QTimer.singleShot(0,dialog,focus)
+        try:
+            return dialog.exec()
+        finally:
+            self.dialog_open=previous
+            if not previous and self.temporary and self.cfg["collapse"]:
+                self.collapse_timer.start(650)
+    def message(self,title,text,kind=QMessageBox.Icon.Information,parent=None):
+        box=QMessageBox(parent if parent is not None else self)
+        box.setWindowTitle(title);box.setIcon(kind);box.setTextFormat(Qt.TextFormat.PlainText);box.setText(text)
+        if kind==QMessageBox.Icon.Question:
+            box.setStandardButtons(QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No)
+            box.setDefaultButton(QMessageBox.StandardButton.No);box.setEscapeButton(QMessageBox.StandardButton.No)
+        else:
+            box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        return self.exec_foreground(box)
+    def input_text(self,parent,title,text,mode):
+        dlg=QInputDialog(parent);dlg.setWindowTitle(title);dlg.setLabelText(text)
+        dlg.setTextEchoMode(mode)
+        accepted=self.exec_foreground(dlg)==QDialog.DialogCode.Accepted
+        return dlg.textValue(),accepted
     def open_update(self):
-        if not self.update:return
-        if QMessageBox.question(self,"Mise à jour","Installer "+self.update[0]+" et redémarrer ?")!=QMessageBox.StandardButton.Yes:return
+        if not self.update or self.dialog_open:return
+        if self.message("Mise à jour","Installer "+self.update[0]+" et redémarrer ?",QMessageBox.Icon.Question)!=QMessageBox.StandardButton.Yes:return
         try:
             self.save();root=Path(__file__).resolve().parent
             python=Path(sys.executable).with_name("python.exe")
             if not python.is_file():raise RuntimeError("Python console introuvable")
             subprocess.Popen([str(python),str(root/"updater.py"),"--wait-pid",str(os.getpid()),"--restart"],cwd=str(root),creationflags=getattr(subprocess,"CREATE_NEW_CONSOLE",0))
-        except Exception as e:QMessageBox.warning(self,"Mise à jour",str(e));return
+        except Exception as e:self.message("Mise à jour",str(e),QMessageBox.Icon.Warning);return
         self.quit_app()
     def settings(self):
         if self.dialog_open:return
@@ -338,12 +370,12 @@ class Monitor(QWidget):
         def add():
             values=[]
             for title,mode in (("Nom unique",QLineEdit.EchoMode.Normal),("URL HTTPS",QLineEdit.EchoMode.Normal),("Token",QLineEdit.EchoMode.Password),("Empreinte TLS SHA256",QLineEdit.EchoMode.Normal)):
-                v,ok=QInputDialog.getText(dlg,"Collecteur",title,mode)
+                v,ok=self.input_text(dlg,"Collecteur",title,mode)
                 if not ok or not v.strip():return
                 values.append(v.strip())
             name,url,token,pin=values
             if name=="LOCAL" or "/" in name or any(h["name"]==name for h in hosts):
-                QMessageBox.warning(dlg,"Collecteur","Nom invalide ou déjà utilisé");return
+                self.message("Collecteur","Nom invalide ou déjà utilisé",QMessageBox.Icon.Warning,parent=dlg);return
             hosts.append(dict(name=name,url=url,token=token,pin=pin));draw()
         def remove():
             if lb.currentRow()>=0:hosts.pop(lb.currentRow());draw()
@@ -360,7 +392,7 @@ class Monitor(QWidget):
         layout.addLayout(update_row)
         self.settings_update_widgets=(status,check,install);self.sync_update_widgets()
         bb=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel);bb.accepted.connect(dlg.accept);bb.rejected.connect(dlg.reject);layout.addWidget(bb)
-        accepted=dlg.exec()==QDialog.DialogCode.Accepted
+        accepted=self.exec_foreground(dlg)==QDialog.DialogCode.Accepted
         self.settings_update_widgets=None;self.dialog_open=False
         # A manually requested result must not create a surprise modal after closing settings.
         self.update_manual=False
