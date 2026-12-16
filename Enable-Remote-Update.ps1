@@ -29,4 +29,4 @@ Register-ScheduledTask -TaskName 'HermesMonitorCollectorUpdate' -Action $action 
 if ($LASTEXITCODE -ne 0) { throw 'Remote update setup failed.' }
 Stop-ScheduledTask -TaskName 'HermesMonitorCollector'
 Start-ScheduledTask -TaskName 'HermesMonitorCollector'
-Write-Host 'Remote update enabled. Keep the separate update token private.'
+Write-Host 'Remote administration and update enabled. Keep the administration token private.'

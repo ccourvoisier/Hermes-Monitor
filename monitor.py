@@ -1,4 +1,4 @@
-"""Hermes Monitor desktop UI. Read-only collector and Git updater are independent."""
+"""Hermes Monitor desktop UI. Monitoring and remote administration."""
 import os, sys, json, time, threading, queue, subprocess
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -8,6 +8,8 @@ from PySide6.QtWidgets import (QApplication,QWidget,QFrame,QLabel,QPushButton,QH
     QScrollArea,QDialog,QFormLayout,QSpinBox,QDoubleSpinBox,QCheckBox,QLineEdit,QListWidget,
     QInputDialog,QMessageBox,QSystemTrayIcon,QMenu,QDialogButtonBox)
 from core import DATA, HOME, read, write, snapshot, remote, remote_update
+from credentials import PREFIX, protect_config, reveal
+from admin_dialog import AdminDialog
 from updater import check_update as git_check
 from version import VERSION
 from viewmodel import LABELS,COLORS,rows,counts,health_state,local_date,console_checks,with_console_counts
@@ -36,7 +38,7 @@ def fetch_all(cfg):
     calls={}
     if cfg["local"]: calls["LOCAL"]=lambda:snapshot(Path(cfg["home"]),cfg["proxy_port"])
     for h in cfg["hosts"]:
-        calls[h["name"]]=lambda h=h:remote(h["url"],h["token"],h["pin"])
+        calls[h["name"]]=lambda h=h:remote(h["url"],reveal(h["token"]),h["pin"])
     result={}
     if calls:
         with ThreadPoolExecutor(max_workers=min(8,len(calls))) as pool:
@@ -99,6 +101,8 @@ class Monitor(QWidget):
         self.collapse_timer=QTimer(self);self.collapse_timer.setSingleShot(True);self.collapse_timer.timeout.connect(self.collapse)
         self.timer=QTimer(self);self.timer.timeout.connect(self.tick);self.timer.start(200)
         self.release_timer=QTimer(self);self.release_timer.timeout.connect(self.check_update);self.release_timer.start(6*3600*1000)
+        if any(h.get("token") and not h["token"].startswith(PREFIX) for h in self.cfg["hosts"]):
+            self.save_credentials()
         QTimer.singleShot(1000,self.check_update)
         self.render()
         if not any(s.availableGeometry().contains(self.pos()) for s in QApplication.screens()):
@@ -130,7 +134,13 @@ class Monitor(QWidget):
         self.setWindowFlags(flags);self.setWindowOpacity(float(self.cfg["opacity"]))
     def save(self):
         self.cfg["position"]=f"{self.x():+d}{self.y():+d}"
-        write(CONFIG,self.cfg)
+        self.save_credentials()
+    def save_credentials(self):
+        try:
+            self.cfg["hosts"]=[protect_config(host) for host in self.cfg["hosts"]]
+            write(CONFIG,self.cfg)
+        except (OSError, ValueError):
+            self.notify("Hermes Monitor","Enregistrement impossible. Vérifie le profil Windows.")
     def toggle_visibility(self):
         if self.isVisible():self.save();self.hide()
         else:self.show();self.dock_top();self.raise_()
@@ -250,6 +260,8 @@ class Monitor(QWidget):
                 state=update_info.get("state","idle")
                 text="Collecteur v"+str(d.get("version","?"))
                 if h in self.remote_pending:text+=" · Demande en cours"
+                elif update_info.get("action")=="restart":
+                    text+=" · "+{"success":"Tâche de redémarrage lancée","failed":"Échec du redémarrage"}.get(state,"Redémarrage en cours")
                 elif state in ("queued","running"):text+=" · Mise à jour en cours"
                 elif state=="success":text+=" · Dernière mise à jour terminée"
                 elif state=="failed":text+=" · Échec de la dernière mise à jour"
@@ -257,10 +269,14 @@ class Monitor(QWidget):
                 line_row=QHBoxLayout()
                 w=label(text,True);w.setWordWrap(True);line_row.addWidget(w,1)
                 if d.get("remote_update_enabled") and not stale:
+                    if "diagnostics" in d.get("admin_capabilities",[]):
+                        admin=button("Administrer",lambda h=h:self.administer(h))
+                        admin.setEnabled(h not in self.remote_pending and state not in ("queued","running"))
+                        line_row.addWidget(admin)
                     ub=button("Mettre à jour",lambda h=h:self.update_collector(h))
                     ub.setEnabled(h not in self.remote_pending and state not in ("queued","running"));line_row.addWidget(ub)
                 else:
-                    line_row.addWidget(label("MAJ distante non activée",True))
+                    line_row.addWidget(label("Hors ligne" if stale else "MAJ distante non activée",True))
                 l.addLayout(line_row)
         for h,check in checks.items():
             if h not in self.records:
@@ -275,14 +291,14 @@ class Monitor(QWidget):
         for r in shown:
             a=r["agent"];key=(r["host"],a["name"]);color=COLORS[r["level"]]
             card,cl=frame();b=button(f"{a['name']}  ·  {LABELS[r['level']]}  {'⌃' if key in self.expanded else '⌄'}",lambda key=key:self.toggle_agent(key));b.setStyleSheet("color:"+color+";text-align:left;font-weight:600;");cl.addWidget(b)
-            cl.addWidget(label(r["host"]+" · "+("Données obsolètes" if r["stale"] else a["gateway"])+" · "+str(len(a["jobs"]))+" cron(s)",True))
+            cl.addWidget(label(r["host"]+" · "+("Données obsolètes" if r["stale"] else "Gateway désactivé" if a["gateway"]=="disabled" else a["gateway"])+" · "+str(len(a["jobs"]))+" cron(s)",True))
             if key in self.expanded:
                 if r["stale"]:cl.addWidget(label("Dernier instantané : "+str(r["checked_at"]),True))
                 cl.addWidget(label("Gateway : "+a["gateway"]+(" (partagé)" if a["shared"] else "")))
                 activity=("non détaillée (gateway partagé)" if a["shared"] else "inconnue") if a["active"] is None else str(a["active"])
                 cl.addWidget(label("Activité : "+activity))
                 if r["level"]=="idle":
-                    w=label("Aucun gateway ni cron observé. Profil potentiellement utilisé à la demande ; disponibilité non vérifiée.",True);w.setWordWrap(True);cl.addWidget(w)
+                    w=label("Contrôles désactivés ou aucune tâche observée." if a["gateway"]=="disabled" else "Aucun gateway ni cron observé. Profil potentiellement utilisé à la demande ; disponibilité non vérifiée.",True);w.setWordWrap(True);cl.addWidget(w)
                 for platform in a.get("platforms",[]):
                     issue=platform.get("needs_attention") or platform.get("state") in ("fatal","error","failed","degraded")
                     line=platform["name"]+" · "+platform["state"]
@@ -300,6 +316,19 @@ class Monitor(QWidget):
         l.addWidget(label("● Dernier contrôle "+self.last+" · "+str(connected)+"/"+str(expected)+" hôtes",color=COLORS[health]))
         self.setFixedSize(460,620)
         if self.size()!=old_size and self.isVisible():self.dock_top()
+    def administer(self,name):
+        host=next((h for h in self.cfg["hosts"] if h["name"]==name),None)
+        if not host or self.dialog_open:return
+        token,ok=self.input_text(self,"Administration — "+name,
+            "Token d’administration (ancien token de mise à jour)",QLineEdit.EchoMode.Password)
+        if not ok or not token.strip():return
+        dlg=AdminDialog(self,host,token.strip())
+        token=""
+        try:self.exec_foreground(dlg)
+        finally:
+            dlg.cleanup()
+            dlg.deleteLater()
+            self.refresh()
     def update_collector(self,name):
         if name in self.remote_pending or self.dialog_open:return
         host=next((h for h in self.cfg["hosts"] if h["name"]==name),None)
@@ -313,7 +342,8 @@ class Monitor(QWidget):
                 remote_update(host["url"],token.strip(),host["pin"])
                 self.q.put(("collector_update",(name,"Demande acceptée")))
             except Exception as e:
-                self.q.put(("collector_update",(name,"Échec : "+str(e)[:100])))
+                reason=str(e) if isinstance(e,ValueError) and str(e).startswith(("Collector HTTP ", "TLS fingerprint")) else "Vérifie la connexion et le token"
+                self.q.put(("collector_update",(name,"Échec : "+reason)))
         threading.Thread(target=worker,daemon=True).start()
     def clear_filters(self):
         self.filter=self.host_filter="all";self.render()
@@ -442,7 +472,10 @@ class Monitor(QWidget):
         dlg=QInputDialog(parent);dlg.setWindowTitle(title);dlg.setLabelText(text)
         dlg.setTextEchoMode(mode)
         accepted=self.exec_foreground(dlg)==QDialog.DialogCode.Accepted
-        return dlg.textValue(),accepted
+        value=dlg.textValue()
+        dlg.setTextValue("")
+        dlg.deleteLater()
+        return value,accepted
     def open_update(self):
         if not self.update or self.dialog_open:return
         if self.message("Mise à jour","Installer "+self.update[0]+" et redémarrer ?",QMessageBox.Icon.Question)!=QMessageBox.StandardButton.Yes:return

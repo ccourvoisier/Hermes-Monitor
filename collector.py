@@ -1,13 +1,13 @@
-"""HTTPS collector; optional fixed-purpose, separately authenticated update trigger."""
-import argparse, datetime, hashlib, hmac, json, secrets, socket, ssl, threading, time, subprocess, os
+"""HTTPS collector with separate monitoring and administrative permissions."""
+import argparse, datetime, hmac, json, secrets, socket, ssl, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
-from core import DATA, HOME, read, write, snapshot
-from remote_update import STATUS, TASK, request_update, update_status
+from administration import Collector, RequestError
+from core import DATA, HOME, read, write, ADMIN_ACTIONS
+from credentials import reveal, protect_config
 CONFIG=DATA/"collector.json"
 CERT=DATA/"collector.pem"
 KEY=DATA/"collector.key"
@@ -28,82 +28,129 @@ def setup():
               .not_valid_after(now+datetime.timedelta(days=3650)).sign(key,hashes.SHA256()))
         KEY.write_bytes(key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
         CERT.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    cfg=dict(bind=bind,port=port,home=root,proxy_port=proxy,token=cfg.get("token") or secrets.token_urlsafe(32))
-    # Preserve the separately configured remote update credential.
-    old=read(CONFIG,{}) or {}
-    if old.get("update_token"):cfg["update_token"]=old["update_token"]
-    write(CONFIG,cfg)
+    cfg.update(bind=bind,port=port,home=root,proxy_port=proxy,check_proxy=bool(proxy),
+               token=cfg.get("token") or secrets.token_urlsafe(32))
+    cfg.pop("previous_settings",None)
+    cfg.pop("revision",None)
+    write(CONFIG,protect_config(cfg))
     info()
 def info():
     cfg=read(CONFIG)
     if not cfg: raise SystemExit("Run --setup first")
     cert=x509.load_pem_x509_certificate(CERT.read_bytes())
     print("URL: https://"+cfg["bind"]+":"+str(cfg["port"]))
-    print("Token: "+cfg["token"])
+    print("Token: "+reveal(cfg["token"]))
     print("TLS SHA256: "+cert.fingerprint(hashes.SHA256()).hex())
     print("Keep token private; copy fingerprint over a trusted channel.")
 def enable_remote_update():
     cfg=read(CONFIG)
     if not cfg or not cfg.get("token"):raise SystemExit("Run --setup first")
     cfg["update_token"]=secrets.token_urlsafe(32)
-    write(CONFIG,cfg)
-    print("Remote update token (separate from monitoring token): "+cfg["update_token"])
+    write(CONFIG,protect_config(cfg))
+    print("Administration and update token (separate from monitoring token): "+cfg["update_token"])
     print("Keep this token private; rerunning the setup rotates it.")
-def serve():
-    cfg=read(CONFIG)
-    if not cfg or not cfg.get("token"): raise SystemExit("Run --setup first")
-    cache={}
-    lock=threading.Lock()
-    update_lock=threading.Lock()
-    def refresh():
-        while True:
-            try: value=snapshot(Path(cfg["home"]),cfg.get("proxy_port",0))
-            except Exception: value={}
-            with lock: cache.clear(); cache.update(value)
-            time.sleep(20)
+def make_handler(collector):
+    cfg = collector.stored
+    reader = reveal(cfg["token"])
+    admin = reveal(cfg.get("update_token"))
+    if not reader or reader == admin:
+        raise ValueError("Distinct monitoring and administration credentials required")
+
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             super().setup()
             self.connection.settimeout(5)
-        def log_message(self,*args): pass
-        def do_GET(self):
-            if self.path!="/v1/status": self.send_error(404); return
-            auth=self.headers.get("Authorization","")
-            if not hmac.compare_digest(auth.encode(),("Bearer "+cfg["token"]).encode()):
-                self.send_error(401); return
-            with lock: value=dict(cache)
-            if value:
-                value["remote_update_enabled"]=bool(cfg.get("update_token"))
-                value["remote_update"]=update_status()
-            body=json.dumps(value).encode() if value else None
-            if body is None: self.send_error(503); return
-            self.send_response(200); self.send_header("Content-Type","application/json")
-            self.send_header("Content-Length",str(len(body))); self.send_header("Cache-Control","no-store")
-            self.end_headers(); self.wfile.write(body)
-        def do_POST(self):
-            if self.path!="/v1/update":self.send_error(404);return
-            # This endpoint accepts no commands, arguments, URLs or payloads.
-            token=cfg.get("update_token")
-            if not token:self.send_error(403);return
-            auth=self.headers.get("Authorization","")
-            if not hmac.compare_digest(auth.encode(),("Bearer "+token).encode()):
-                self.send_error(401);return
-            if self.headers.get("Transfer-Encoding") or self.headers.get("Content-Length","0")!="0":
-                self.send_error(400);return
-            with update_lock:
-                try:accepted=request_update()
-                except Exception:self.send_error(503);return
-            if not accepted:self.send_error(409);return
-            body=b'{"accepted":true}'
-            self.send_response(202);self.send_header("Content-Type","application/json")
-            self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
-    server=ThreadingHTTPServer((cfg["bind"],int(cfg["port"])),Handler)
-    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.minimum_version=ssl.TLSVersion.TLSv1_2
-    ctx.load_cert_chain(CERT,KEY)
-    server.socket=ctx.wrap_socket(server.socket,server_side=True)
-    threading.Thread(target=refresh,daemon=True).start()
+
+        def handle(self):
+            try:
+                super().handle()
+            except (ConnectionError, ssl.SSLError):
+                # The client may close immediately after checking our certificate.
+                return
+
+        def log_message(self, *args):
+            pass
+
+        def authenticate(self, token):
+            if not token:
+                raise RequestError(403)
+            auth = self.headers.get("Authorization", "")
+            if not hmac.compare_digest(auth.encode(), ("Bearer " + token).encode()):
+                raise RequestError(401)
+
+        def payload(self, expected):
+            sizes = self.headers.get_all("Content-Length", [])
+            if "Transfer-Encoding" in self.headers or len(sizes) > 1:
+                raise RequestError(400)
+            if not expected:
+                if sizes and sizes != ["0"]:
+                    raise RequestError(400)
+                return None
+            if (self.headers.get_content_type() != "application/json" or not sizes
+                    or not sizes[0].isdecimal() or len(sizes[0]) > 5 or not 1 <= int(sizes[0]) <= 8192):
+                raise RequestError(400)
+            try:
+                raw = self.rfile.read(int(sizes[0]))
+                if len(raw) != int(sizes[0]):
+                    raise RequestError(400)
+                return json.loads(raw.decode("utf-8"))
+            except (ValueError, RecursionError):
+                raise RequestError(400) from None
+
+        def dispatch(self):
+            if self.path == "/v1/status" and self.command == "GET":
+                self.authenticate(reader)
+                return 200, collector.status(bool(admin))
+            if self.path == "/v1/update" and self.command == "POST":
+                action = "update"
+            elif self.path.startswith("/v1/admin/"):
+                action = self.path.removeprefix("/v1/admin/")
+                if ADMIN_ACTIONS.get(action) != self.command:
+                    raise RequestError(404)
+            else:
+                raise RequestError(404)
+            self.authenticate(admin)
+            body = self.payload(action in ("config", "restore"))
+            return collector.execute(action, body, self.client_address[0])
+
+        def handle_request(self):
+            try:
+                status, result = self.dispatch()
+                raw = json.dumps(result).encode()
+            except RequestError as exc:
+                self.send_error(exc.status)
+                return
+            except Exception:
+                self.send_error(503)
+                return
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        do_GET = do_POST = do_PUT = handle_request
+
+    return Handler
+
+
+def serve():
+    cfg = read(CONFIG)
+    if not cfg or not cfg.get("token"):
+        raise SystemExit("Run --setup first")
+    sealed = protect_config(cfg)
+    collector = Collector(CONFIG, sealed)
+    server = ThreadingHTTPServer((cfg["bind"], int(cfg["port"])), make_handler(collector))
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(CERT, KEY)
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    if sealed != cfg:
+        write(CONFIG, sealed)
+    threading.Thread(target=collector.poll, daemon=True).start()
     server.serve_forever()
+
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("--setup",action="store_true")

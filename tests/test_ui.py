@@ -90,3 +90,45 @@ class UiSmoke(unittest.TestCase):
                 self.assertEqual(w.y(),area.y())
             finally:
                 w.timer.stop();w.release_timer.stop();w.tray.hide();w.exiting=True;w.close()
+
+class AdminUI(unittest.TestCase):
+    def test_apply_and_session_dependencies(self):
+        from admin_dialog import AdminDialog
+        from administration import Collector
+        from pathlib import Path
+        import tempfile
+        app=QApplication.instance() or QApplication([])
+        owner=QDialog()
+        with tempfile.TemporaryDirectory() as d, patch.object(AdminDialog,"request") as send:
+            service=Collector(Path(d)/"config.json",dict(home=d))
+            dlg=AdminDialog(owner,dict(name="Test",url="https://test"),"dummy")
+            dlg.data=service.diagnostics()
+            dlg.populate(dlg.data,"diagnostics")
+            dlg.checks["require_console"].setChecked(True)
+            dlg.checks["check_session"].click()
+            self.assertFalse(dlg.checks["require_console"].isChecked())
+            self.assertFalse(dlg.checks["require_console"].isEnabled())
+            dlg.interval.setValue(30)
+            dlg.apply.click()
+            op,body=send.call_args.args
+            self.assertEqual(op,"config")
+            self.assertEqual(body["settings"]["interval"],30)
+            self.assertEqual(body["revision"],service.revision)
+            self.assertNotIn("token",body["settings"])
+            dlg.reject()
+            self.assertEqual(dlg.token,"")
+
+    def test_legacy_collectors_hide_admin(self):
+        app=QApplication.instance() or QApplication([])
+        with patch("monitor.read",return_value={}),patch("monitor.write"),patch("monitor.QSystemTrayIcon.show"):
+            w=Monitor()
+            try:
+                data=dict(version="0.5.3",agents=[],hermes_found=True,remote_update_enabled=True)
+                w.records={"VM":{"data":data}}
+                w.set_mode("panel")
+                self.assertNotIn("Administrer",[b.text() for b in w.findChildren(QPushButton)])
+                data["admin_capabilities"]=["diagnostics"]
+                w.render()
+                self.assertIn("Administrer",[b.text() for b in w.findChildren(QPushButton)])
+            finally:
+                w.timer.stop();w.release_timer.stop();w.tray.hide();w.exiting=True;w.close()

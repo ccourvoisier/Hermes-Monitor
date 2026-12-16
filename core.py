@@ -154,35 +154,49 @@ def classify(status, tasks, valid, active, platforms, no_runtime=False):
     if status!="running":return "unknown"
     if active or any(t["state"]=="running" for t in tasks):return "active"
     return "ok"
-def snapshot(root=HOME, proxy_port=0):
+def snapshot(root=HOME, proxy_port=0, *, check_gateway=True, check_cron=True,
+             check_session=True, check_slack=True):
     root=Path(root)
     dirs=profile_dirs(root)
-    default_status, default_rt=gateway(root)
+    default_status, default_rt=gateway(root) if check_gateway else ("disabled", {})
     served=default_rt.get("served_profiles") or []
     if not isinstance(served,(dict,list)): served=[]
     agents=[]
     for name,p in dirs:
-        status,rt=gateway(p)
+        status,rt=gateway(p) if check_gateway else ("disabled", {})
         shared=False
         if name!="default" and status in ("unknown","stopped") and default_status in ("running","degraded") and name in served:
             status="running"; shared=True;rt=default_rt
-        tasks,valid=jobs(p)
+        tasks,valid=jobs(p) if check_cron else ([], True)
         active=rt.get("active_agents") if not shared else None
         active=active if isinstance(active,int) and active>=0 else None
         if shared: active=None
         if status not in ("running","degraded"): active=None
         platforms=platform_summary(rt,name,shared) if status in ("running","degraded") else []
-        no_runtime=not any((p/f).exists() for f in ("gateway.pid","gateway_state.json","gateway/gateway.pid","gateway/gateway_state.json"))
+        if not check_slack:
+            platforms=[item for item in platforms if item["name"].lower()!="slack"]
+        no_runtime=not check_gateway or not any((p/f).exists() for f in ("gateway.pid","gateway_state.json","gateway/gateway.pid","gateway/gateway_state.json"))
         level=classify(status,tasks,valid,active,platforms,no_runtime and name!="default")
+        if not check_gateway:
+            level=("error" if cron_failed(tasks) else "warning" if not valid else
+                   "idle" if not tasks else "active" if any(t["state"]=="running" for t in tasks) else "ok")
         agents.append(dict(name=name,gateway=status,shared=shared,active=active,level=level,cron_readable=valid,jobs=tasks,
                            platforms=platforms,version=safe(rt.get("code_version"),40)))
     try:
-        sessions=len(psutil.users())
+        sessions=len(psutil.users()) if check_session else None
     except (OSError,psutil.Error): sessions=None
     return dict(schema=1,version=VERSION,host=socket.gethostname(),checked_at=now(),
                 hermes_found=bool(dirs),agents=agents,proxy=health(proxy_port) if proxy_port else "disabled",
-                cpu=psutil.cpu_percent(interval=0.1),ram=psutil.virtual_memory().percent,sessions=sessions,console_session=console_status())
-def _remote_request(endpoint, token, fingerprint, updating=False):
+                cpu=psutil.cpu_percent(interval=0.1),ram=psutil.virtual_memory().percent,sessions=sessions,console_session=console_status() if check_session else {"state":"disabled"})
+ADMIN_ACTIONS = {"config":"PUT", "diagnostics":"GET", "refresh":"POST",
+                 "restart":"POST", "restore":"POST"}
+
+def remote_admin(endpoint, token, fingerprint, action, payload=None):
+    if action not in ADMIN_ACTIONS:
+        raise ValueError("Unsupported operation")
+    return _remote_request(endpoint, token, fingerprint, action=action, payload=payload)
+
+def _remote_request(endpoint, token, fingerprint, updating=False, action=None, payload=None):
     u=urlsplit(endpoint)
     if u.scheme!="https" or not u.hostname or u.username or u.password or u.path not in ("","/") or u.query or u.fragment:
         raise ValueError("HTTPS host:port required")
@@ -197,12 +211,33 @@ def _remote_request(endpoint, token, fingerprint, updating=False):
         c.connect()
         actual=hashlib.sha256(c.sock.getpeercert(binary_form=True)).hexdigest()
         if not hmac.compare_digest(actual,pin): raise ValueError("TLS fingerprint mismatch")
-        c.request("POST" if updating else "GET","/v1/update" if updating else "/v1/status",headers={"Authorization":"Bearer "+token})
+        method, path = ("POST", "/v1/update") if updating else ("GET", "/v1/status")
+        if action:
+            method, path = ADMIN_ACTIONS[action], "/v1/admin/"+action
+            c.sock.settimeout(15)
+        headers={"Authorization":"Bearer "+token}
+        body=None
+        if payload is not None:
+            body=json.dumps(payload).encode()
+            headers["Content-Type"]="application/json"
+        c.request(method,path,body=body,headers=headers)
         response=c.getresponse()
-        if response.status!=(202 if updating else 200): raise ValueError("Collector HTTP "+str(response.status))
+        if response.status!=(202 if updating or action=="restart" else 200):
+            if action:
+                errors={400:"Requête invalide.", 401:"Token d’administration refusé.",
+                        403:"Administration désactivée.", 404:"Fonction indisponible sur ce collecteur.",
+                        409:"Configuration modifiée ou maintenance en cours. Recharge les données.",
+                        422:"Vérifie le dossier Hermes et les paramètres.",
+                        503:"Opération impossible. Vérifie le journal et la tâche Windows."}
+                raise ValueError(errors.get(response.status, "Erreur HTTP "+str(response.status)))
+            raise ValueError("Collector HTTP "+str(response.status))
         raw=response.read(2_000_001)
         if len(raw)>2_000_000: raise ValueError("Response too large")
         data=json.loads(raw)
+        if action:
+            if not isinstance(data,dict) or data.get("admin_schema")!=1:
+                raise ValueError("Réponse d’administration incompatible.")
+            return data
         if updating:
             if data.get("accepted") is not True:raise ValueError("Update not accepted")
             return data

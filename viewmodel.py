@@ -19,7 +19,7 @@ def rows(records, cache):
             # Shared gateways expose aggregate activity, not per-profile activity.
             # Missing per-profile telemetry alone is not a fault when the shared gateway is live.
             shared_live=a.get("shared") is True and a.get("gateway")=="running" and a.get("cron_readable") is True
-            if level=="ok" and a.get("active") is None and not shared_live:
+            if level=="ok" and a.get("active") is None and not shared_live and a.get("gateway")!="disabled":
                 level="warning"
             result.append(dict(host=host,agent=a,level=level,stale=stale,checked_at=d.get("checked_at")))
     return sorted(result,key=lambda r:(list(LABELS).index(r["level"]),r["host"],r["agent"]["name"]))
@@ -36,6 +36,7 @@ def local_date(value):
     return dt.astimezone().strftime("%d/%m/%Y à %H:%M") if dt else (value or "—")
 
 CONSOLE_STATES={
+    "disabled":("warning","Surveillance de session désactivée sur le collecteur"),
     "ready":("ok","Console active et déverrouillée"),
     "locked":("error","Session console verrouillée"),
     "no_console":("error","Aucune session console ouverte"),
@@ -48,7 +49,7 @@ CONSOLE_STATES={
 }
 def console_checks(records, cfg):
     result={}
-    hosts=[h for h in cfg.get("hosts",[]) if h.get("require_console")]
+    hosts=[h for h in cfg.get("hosts",[]) if h.get("require_console") or records.get(h["name"],{}).get("data",{}).get("require_console")]
     if cfg.get("local") and cfg.get("require_local_console"):
         hosts.append({"name":"LOCAL","console_notify":cfg.get("local_console_notify",True)})
     for h in hosts:
