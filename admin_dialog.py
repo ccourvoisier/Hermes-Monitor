@@ -3,12 +3,12 @@ import queue
 import threading
 import time
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout,
                                QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
                                QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
-from core import remote_admin
+from core import remote_admin, TokenRejected
 from viewmodel import CONSOLE_STATES, local_date
 
 CHECKS = {
@@ -37,6 +37,8 @@ def send_request(results, host, token, action, payload, instance):
                 time.sleep(2)
                 try:
                     result = call("diagnostics")
+                except TokenRejected:
+                    raise
                 except (OSError, ValueError):
                     continue
                 if result.get("instance") and result["instance"] != instance and result.get("checked_at"):
@@ -44,6 +46,8 @@ def send_request(results, host, token, action, payload, instance):
             else:
                 raise ValueError("Retour du collecteur non confirmé. Recharge le diagnostic.")
         results.put((action, result, None))
+    except TokenRejected:
+        results.put((action, None, TokenRejected))
     except ValueError as exc:
         # Never echo arbitrary exception text (e.g. invalid HTTP header containing a token).
         message = str(exc)
@@ -57,6 +61,9 @@ def send_request(results, host, token, action, payload, instance):
 
 
 class AdminDialog(QDialog):
+    authenticated = Signal()
+    AUTH_REFUSED = 401
+
     def __init__(self, owner, host, token):
         super().__init__(owner)
         self.owner, self.host, self.token = owner, host, token
@@ -190,6 +197,9 @@ class AdminDialog(QDialog):
             return
         self.timer.stop()
         self.reload.setEnabled(True)
+        if error is TokenRejected:
+            self.done(self.AUTH_REFUSED)
+            return
         if error:
             self.status.setText(error)
             self.tabs.setEnabled(bool(self.data))
@@ -199,6 +209,8 @@ class AdminDialog(QDialog):
         except (KeyError, TypeError, ValueError, AttributeError):
             self.status.setText("Diagnostic incompatible. Vérifie la version du collecteur.")
             return
+        if not self.data:
+            self.authenticated.emit()
         self.data = result
         self.tabs.setEnabled(True)
         self.status.setText({"config":"Configuration appliquée.", "restore":"Configuration restaurée.",

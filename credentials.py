@@ -1,5 +1,9 @@
 """Protect persisted bearer tokens under the current Windows user, never machine-wide."""
 import base64
+import hashlib
+import json
+from pathlib import Path
+import tempfile
 import ctypes as c
 import os
 
@@ -51,3 +55,67 @@ def protect_config(cfg):
         if result.get(key) and not result[key].startswith(PREFIX):
             result[key] = protect(result[key])
     return result
+
+
+class AdminTokens:
+    """Widget-only cache. Only successful interactive authentication populates it."""
+
+    def __init__(self, directory):
+        self.directory = directory
+        self.session = {}
+
+    @staticmethod
+    def key(host):
+        pin = host["pin"].strip().lower().replace(":", "")
+        identity = json.dumps([host["name"], host["url"], pin], separators=(",", ":"))
+        return hashlib.sha256(identity.encode()).hexdigest()
+
+    def path(self, host):
+        return self.directory / (self.key(host) + ".dpapi")
+
+    def contains(self, host):
+        return self.key(host) in self.session or self.path(host).is_file()
+
+    def lookup(self, host):
+        key = self.key(host)
+        if key in self.session:
+            return self.session[key]
+        try:
+            sealed = self.path(host).read_text(encoding="ascii")
+            if not sealed.startswith(PREFIX):
+                return None
+            # Verify the identity inside DPAPI as well as in the filename.
+            data = json.loads(reveal(sealed))
+            if (isinstance(data, dict) and data.get("collector") == key
+                    and isinstance(data.get("token"), str) and data["token"]):
+                return data["token"]
+        except (OSError, ValueError):
+            pass
+        return None
+
+    def remember(self, host, token, persist):
+        key = self.key(host)
+        if not persist:
+            self.forget(host)
+            self.session[key] = token
+            return
+        try:
+            sealed = protect(json.dumps({"collector": key, "token": token}))
+            path = self.path(host)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="w", encoding="ascii", dir=path.parent,
+                                             delete=False) as output:
+                tmp = Path(output.name)
+                output.write(sealed)
+            try:
+                os.replace(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)
+            self.session.pop(key, None)
+        except (OSError, ValueError):
+            self.session[key] = token
+            raise
+
+    def forget(self, host):
+        self.session.pop(self.key(host), None)
+        self.path(host).unlink(missing_ok=True)

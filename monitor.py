@@ -7,8 +7,8 @@ from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QIcon, QFont
 from PySide6.QtWidgets import (QApplication,QWidget,QFrame,QLabel,QPushButton,QHBoxLayout,QVBoxLayout,
     QScrollArea,QDialog,QFormLayout,QSpinBox,QDoubleSpinBox,QCheckBox,QLineEdit,QListWidget,
     QInputDialog,QMessageBox,QSystemTrayIcon,QMenu,QDialogButtonBox)
-from core import DATA, HOME, read, write, snapshot, remote, remote_update
-from credentials import PREFIX, protect_config, reveal
+from core import DATA, HOME, read, write, snapshot, remote, remote_update, TokenRejected
+from credentials import AdminTokens, PREFIX, protect_config, reveal
 from admin_dialog import AdminDialog
 from updater import check_update as git_check
 from version import VERSION
@@ -74,6 +74,7 @@ class Monitor(QWidget):
         super().__init__()
         saved=read(CONFIG,{}) or {}
         self.cfg={**DEFAULT,**saved}
+        self.admin_tokens=AdminTokens(DATA/"admin-tokens")
         if self.cfg["mode"] in ("mini","compact","detail"):
             self.cfg["mode"]={"mini":"hyper","compact":"normal","detail":"panel"}[self.cfg["mode"]]
             if (self.cfg["mini_width"],self.cfg["mini_height"])==(420,48):
@@ -316,34 +317,101 @@ class Monitor(QWidget):
         l.addWidget(label("● Dernier contrôle "+self.last+" · "+str(connected)+"/"+str(expected)+" hôtes",color=COLORS[health]))
         self.setFixedSize(460,620)
         if self.size()!=old_size and self.isVisible():self.dock_top()
-    def administer(self,name):
-        host=next((h for h in self.cfg["hosts"] if h["name"]==name),None)
-        if not host or self.dialog_open:return
-        token,ok=self.input_text(self,"Administration — "+name,
-            "Token d’administration (ancien token de mise à jour)",QLineEdit.EchoMode.Password)
-        if not ok or not token.strip():return
-        dlg=AdminDialog(self,host,token.strip())
-        token=""
-        try:self.exec_foreground(dlg)
+    def admin_login(self, host, refused=False):
+        cached = self.admin_tokens.lookup(host)
+        if cached and not refused:
+            return cached, None
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Accès administrateur — " + host["name"])
+        layout = QVBoxLayout(dlg)
+        if refused:
+            layout.addWidget(label("Token refusé. Saisis le nouveau token.", color=COLORS["error"]))
+        layout.addWidget(label("Token de mise à jour et d’administration"))
+        edit = QLineEdit()
+        edit.setEchoMode(QLineEdit.EchoMode.Password)
+        edit.setMaxLength(512)
+        layout.addWidget(edit)
+        remember = QCheckBox("Mémoriser sur ce PC")
+        layout.addWidget(remember)
+        hint = label("", True)
+        def explain():
+            hint.setText("Chiffré pour ton compte Windows, uniquement pour ce collecteur."
+                         if remember.isChecked() else "Utilisé jusqu’à la fermeture d’Hermes Monitor.")
+        remember.toggled.connect(explain)
+        explain()
+        layout.addWidget(hint)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        ok = bb.button(QDialogButtonBox.StandardButton.Ok)
+        ok.setEnabled(False)
+        edit.textChanged.connect(lambda value: ok.setEnabled(bool(value.strip())))
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        layout.addWidget(bb)
+        edit.setFocus()
+        try:
+            if self.exec_foreground(dlg) == QDialog.DialogCode.Accepted:
+                return edit.text().strip(), remember.isChecked()
+            return "", None
         finally:
-            dlg.cleanup()
+            edit.clear()
             dlg.deleteLater()
-            self.refresh()
+
+    def forget_admin(self, host, parent=None):
+        try:
+            self.admin_tokens.forget(host)
+        except OSError:
+            self.message("Accès administrateur", "Impossible d’effacer le token sur ce PC.",
+                         QMessageBox.Icon.Warning, parent)
+            return False
+        return True
+
+    def remember_admin(self, host, token, persist, parent=None):
+        if persist is None:
+            return
+        try:
+            self.admin_tokens.remember(host, token, persist)
+        except (ValueError, OSError):
+            self.message("Accès administrateur", "Accès autorisé, mais la mémorisation sur ce PC a échoué.",
+                         QMessageBox.Icon.Warning, parent)
+
+    def administer(self, name):
+        host = next((h for h in self.cfg["hosts"] if h["name"]==name), None)
+        if not host or self.dialog_open or name in self.remote_pending:
+            return
+        refused = False
+        while True:
+            token, persist = self.admin_login(host, refused)
+            if not token:
+                return
+            dlg = AdminDialog(self, host, token)
+            dlg.authenticated.connect(lambda: self.remember_admin(host, dlg.token, persist, dlg))
+            try:
+                result = self.exec_foreground(dlg)
+            finally:
+                dlg.cleanup()
+                dlg.deleteLater()
+                self.refresh()
+            if result != AdminDialog.AUTH_REFUSED or not self.forget_admin(host):
+                return
+            refused = True
+
     def update_collector(self,name):
         if name in self.remote_pending or self.dialog_open:return
         host=next((h for h in self.cfg["hosts"] if h["name"]==name),None)
         if not host:return
         if self.message("Mise à jour du collecteur","Mettre à jour "+name+" depuis GitHub et redémarrer son collecteur ? Les agents Hermes ne sont pas redémarrés.",QMessageBox.Icon.Question)!=QMessageBox.StandardButton.Yes:return
-        token,accepted=self.input_text(self,"Autorisation de mise à jour","Token de mise à jour du collecteur (distinct du token de lecture)",QLineEdit.EchoMode.Password)
-        if not accepted or not token.strip():return
+        token,persist=self.admin_login(host)
+        if not token:return
         self.remote_pending.add(name);self.remote_results.pop(name,None);self.render()
         def worker():
             try:
-                remote_update(host["url"],token.strip(),host["pin"])
-                self.q.put(("collector_update",(name,"Demande acceptée")))
+                remote_update(host["url"],token,host["pin"])
+                self.q.put(("collector_update",(host,"Demande acceptée",token,persist)))
+            except TokenRejected:
+                self.q.put(("collector_update",(host,"Token refusé. Relance la mise à jour pour le remplacer.",None,None)))
             except Exception as e:
                 reason=str(e) if isinstance(e,ValueError) and str(e).startswith(("Collector HTTP ", "TLS fingerprint")) else "Vérifie la connexion et le token"
-                self.q.put(("collector_update",(name,"Échec : "+reason)))
+                self.q.put(("collector_update",(host,"Échec : "+reason,"",None)))
         threading.Thread(target=worker,daemon=True).start()
     def clear_filters(self):
         self.filter=self.host_filter="all";self.render()
@@ -389,7 +457,17 @@ class Monitor(QWidget):
                 self.alerts()
                 if not self.dialog_open:self.render()
             elif kind=="collector_update":
-                name,msg=val;self.remote_pending.discard(name);self.remote_results[name]=msg;self.refresh()
+                host,msg,token,persist=val
+                name=host["name"]
+                self.remote_pending.discard(name)
+                if not any(self.admin_tokens.key(h)==self.admin_tokens.key(host) for h in self.cfg["hosts"]):
+                    continue
+                if token is None:
+                    self.forget_admin(host)
+                elif token:
+                    self.remember_admin(host,token,persist)
+                self.remote_results[name]=msg
+                self.refresh()
                 if not self.dialog_open:self.render()
             elif kind=="update":
                 self.update_busy=False;old=self.update;self.update=val[0]
@@ -527,9 +605,22 @@ class Monitor(QWidget):
             bb.accepted.connect(d.accept);bb.rejected.connect(d.reject);v.addWidget(bb)
             if self.exec_foreground(d)==QDialog.DialogCode.Accepted:
                 h["require_console"]=required.isChecked();h["console_notify"]=notify.isChecked();draw();lb.setCurrentRow(index)
+        def forget():
+            index=lb.currentRow()
+            if index<0:return
+            h=hosts[index]
+            if self.forget_admin(h,dlg):
+                sync_forget()
+        def sync_forget():
+            i=lb.currentRow()
+            forget_button.setEnabled(i>=0 and hosts[i]["name"] not in self.remote_pending
+                                     and self.admin_tokens.contains(hosts[i]))
+        forget_button=button("Oublier le token admin",forget,"Efface immédiatement l’accès administrateur sur ce PC. La supervision reste active.")
+        forget_button.setEnabled(False)
+        lb.currentRowChanged.connect(sync_forget)
         def remove():
             if lb.currentRow()>=0:hosts.pop(lb.currentRow());draw()
-        draw();r=QHBoxLayout();r.addWidget(button("Ajouter",add));r.addWidget(button("Console Windows",edit_console));r.addWidget(button("Supprimer",remove));layout.addLayout(r)
+        draw();r=QHBoxLayout();r.addWidget(button("Ajouter",add));r.addWidget(button("Console Windows",edit_console));r.addWidget(forget_button);r.addWidget(button("Supprimer",remove));layout.addLayout(r)
         layout.addWidget(label("MISES À JOUR",True))
         status=label("",True);status.setWordWrap(True);layout.addWidget(status)
         update_row=QHBoxLayout()
@@ -549,6 +640,9 @@ class Monitor(QWidget):
         if accepted:
             for k,w in widgets.items():
                 self.cfg[k]=w.isChecked() if isinstance(w,QCheckBox) else w.text() if isinstance(w,QLineEdit) else w.value()
+            for old in self.cfg["hosts"]:
+                if not any(self.admin_tokens.key(old)==self.admin_tokens.key(h) for h in hosts):
+                    self.forget_admin(old)
             self.cfg["hosts"]=hosts;self.save();self.set_flags();self.show();self.refresh();self.render();self.dock_top()
         else:self.render()
         if install_requested and accepted:

@@ -188,6 +188,12 @@ def snapshot(root=HOME, proxy_port=0, *, check_gateway=True, check_cron=True,
     return dict(schema=1,version=VERSION,host=socket.gethostname(),checked_at=now(),
                 hermes_found=bool(dirs),agents=agents,proxy=health(proxy_port) if proxy_port else "disabled",
                 cpu=psutil.cpu_percent(interval=0.1),ram=psutil.virtual_memory().percent,sessions=sessions,console_session=console_status() if check_session else {"state":"disabled"})
+
+
+class TokenRejected(ValueError):
+    """The pinned collector explicitly refused an administrative credential."""
+
+
 ADMIN_ACTIONS = {"config":"PUT", "diagnostics":"GET", "refresh":"POST",
                  "restart":"POST", "restore":"POST"}
 
@@ -223,8 +229,10 @@ def _remote_request(endpoint, token, fingerprint, updating=False, action=None, p
         c.request(method,path,body=body,headers=headers)
         response=c.getresponse()
         if response.status!=(202 if updating or action=="restart" else 200):
+            if response.status == 401 and (action or updating):
+                raise TokenRejected("Token d’administration refusé.")
             if action:
-                errors={400:"Requête invalide.", 401:"Token d’administration refusé.",
+                errors={400:"Requête invalide.",
                         403:"Administration désactivée.", 404:"Fonction indisponible sur ce collecteur.",
                         409:"Configuration modifiée ou maintenance en cours. Recharge les données.",
                         422:"Vérifie le dossier Hermes et les paramètres.",

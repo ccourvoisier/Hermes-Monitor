@@ -28,7 +28,7 @@ def check_update():
     try:git("merge-base","--is-ancestor",head,target)
     except RuntimeError as e:raise RuntimeError("La branche locale n'est pas en avance rapide. Vérifier Git manuellement.") from e
     raw=git("show",target+":version.py")
-    m=re.search(r'^VERSION\s*=\s*["\x27](\d+\.\d+\.\d+)["\x27]',raw,re.M)
+    m=re.search(r'^VERSION\s*=\s*["\x27](\d+\.\d+\.\d+(?:\.\d+)?)["\x27]',raw,re.M)
     return ("v"+m.group(1) if m else "main")+" ("+target[:7]+")",target
 def install_update():
     validate_repo()
