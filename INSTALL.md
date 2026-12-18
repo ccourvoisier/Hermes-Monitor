@@ -1,5 +1,7 @@
 # Installation Windows — Python + Git
 
+Déjà équipé du widget et d’un collecteur ? Voir directement [Mode autonome](#mode-autonome) pour passer à la 0.6.0.
+
 ## PC principal
 Installer Git et Python 3.11–3.13. Dans PowerShell :
 ~~~powershell
@@ -14,7 +16,7 @@ Dans Paramètres, vérifier le répertoire Hermes (par défaut %USERPROFILE%\.he
 
 ## VM
 Cloner le même dépôt sous le compte Windows qui exécute Hermes. Exécuter install.bat puis configure-collector.bat. Saisir l'adresse IP privée de la VM, le port 8765, le répertoire Hermes et, si nécessaire, le port d’un service HTTP local exposant /health (0 pour désactiver). Copier l'URL HTTPS, le token et l'empreinte TLS affichés dans les paramètres du widget sur le PC principal.
-Le script crée la tâche Windows HermesMonitorCollector au logon sous ce compte et la démarre immédiatement. Il faut une session ouverte.
+Le script crée la tâche Windows HermesMonitorCollector à l’ouverture de session de ce compte et la démarre immédiatement. Le mode autonome remplace ensuite ce démarrage à la connexion, si tu l’actives.
 Si nécessaire, limiter le pare-feu depuis PowerShell administrateur sur la VM :
 ~~~powershell
 New-NetFirewallRule -DisplayName "Hermes Monitor Collector" -Direction Inbound -Protocol TCP -LocalPort 8765 -RemoteAddress "IP_DU_PC_MONITOR" -Action Allow -Profile Private
@@ -40,12 +42,12 @@ Si le script échoue, lire l'erreur et corriger avant de relancer. Le PC n'exéc
 - La santé du gateway est estimée via fichiers runtime et processus locaux ; certaines versions produiront des statuts inconnus. Un gateway vivant ne garantit pas la disponibilité du modèle.
 - Les crons dépassant de 3 min leur prochaine date sont signalés, hors crons en pause, terminés ou marqués en cours. Les dates Hermes sont souvent UTC.
 - Le nombre de sessions est celui de psutil et ne distingue pas une session RDP déconnectée. Pas de monitoring des approbations ni des tokens dans cette version.
-- Le widget doit être actif pour notifier. Notifications soumises aux réglages Windows.
+- Les notifications Windows requièrent un widget actif. Le service PC assure les alertes Slack sans session.
 
 ## Désinstallation
 Quitter le widget via l'icône de notification. Sur la VM, arrêter puis supprimer la tâche HermesMonitorCollector. Supprimer le raccourci de démarrage automatique puis le dossier Git. Les paramètres restent conservés dans %LOCALAPPDATA%\HermesMonitor.
 
-## Interface v0.5.7 (PySide6)
+## Interface v0.6.0 (PySide6)
 Trois modes : hyperréduit (150 × 24 px par défaut, quatre compteurs colorés), bandeau texte et panneau permanent avec cartes filtrables. Les zéros sont grisés ; le point indique l'état des hôtes/collecte. Une activité non observable et les agents d'un hôte hors ligne sont classés Attention. Les dernières données sont conservées en mémoire pendant la session du widget, signalées obsolètes. Les paramètres graphiques sont configurables. Survol optionnel, clic pour filtrer, retour automatique optionnel. Le bouton **Incidents** ouvre le journal local. Le point de santé passe au rouge si un contrôle réseau échoue. Les compteurs restent dédiés aux agents et aux anomalies de console.
 
 ## Diagnostic de démarrage
@@ -69,7 +71,7 @@ Par défaut, le widget s'ancre en haut de l'écran choisi, à 75 % de sa largeur
 Une seule intervention initiale sur chaque VM : arrêter HermesMonitorCollector, exécuter update.bat, relancer la tâche, puis enable-remote-update.bat sous le même compte Windows. Le script crée une seconde tâche limitée, HermesMonitorCollectorUpdate, et génère un token d'administration distinct du token de lecture. Ne jamais communiquer ce token. Dans le panneau détaillé du PC, la ligne de chaque collecteur affiche sa version et, si activé, Mettre à jour. Confirmer puis saisir le token de mise à jour si le widget le demande. La VM récupère exclusivement origin/main du dépôt officiel via fast-forward, refuse les modifications locales et redémarre le collecteur via sa tâche existante. Aucune commande ni URL arbitraire n'est acceptée, et aucun agent Hermes n'est redémarré. L'accès GitHub et pip depuis la VM est requis. La mise à jour peut interrompre temporairement le monitoring. En cas d'échec, consulter %LOCALAPPDATA%\\HermesMonitor\\collector-update.log sur la VM ; pas de rollback automatique. Pour désactiver les mises à jour et l’administration, supprimer la tâche HermesMonitorCollectorUpdate, retirer update_token de collector.json et redémarrer le collecteur. Le token et le certificat de lecture existants sont conservés.
 
 ## Surveillance de la console Windows
-Mettre à jour le widget ET le collecteur en v0.5.2 ou ultérieure. Dans Paramètres, sélectionner le collecteur distant puis Console Windows et activer l'exigence de console. Le compte attendu est le compte qui exécute le collecteur. Le PC local dispose également d'une option distincte, désactivée par défaut. Les API WTS vérifient la session console active, le compte et le verrouillage (Windows 10/11 et versions serveur modernes). Le statut de lecture ne transmet aucun nom d’utilisateur, mot de passe ni capture du bureau. Les états non vérifiés restent Attention ; console verrouillée, absente, inactive ou mauvais utilisateur déclenchent une erreur. Les anomalies console s'ajoutent aux compteurs rouge/orange sans compter les consoles saines comme agents. L'heure affichée correspond à la première observation de l'état par le widget depuis son démarrage, non à l'heure exacte de l'événement. Notifications configurables par machine. La tâche collecteur actuelle nécessite une ouverture de session : après fermeture de session ou avant connexion au démarrage, le PC détectera un hôte inaccessible, sans pouvoir distinguer ces causes d'une panne réseau. Aucun déverrouillage ou changement de politique Windows n'est effectué. Une console prête ne garantit pas la réussite d'une action Computer Use.
+Mettre à jour le widget ET le collecteur en v0.5.2 ou ultérieure. Dans Paramètres, sélectionner le collecteur distant puis Console Windows et activer l'exigence de console. Le compte attendu est le compte qui exécute le collecteur. Le PC local dispose également d'une option distincte, désactivée par défaut. Les API WTS vérifient la session console active, le compte et le verrouillage (Windows 10/11 et versions serveur modernes). Le statut de lecture ne transmet aucun nom d’utilisateur, mot de passe ni capture du bureau. Les états non vérifiés restent Attention ; console verrouillée, absente, inactive ou mauvais utilisateur déclenchent une erreur. Les anomalies console s'ajoutent aux compteurs rouge/orange sans compter les consoles saines comme agents. L'heure affichée correspond à la première observation de l'état par le widget depuis son démarrage, non à l'heure exacte de l'événement. Notifications configurables par machine. En mode classique, la tâche du collecteur nécessite une ouverture de session. Après fermeture de session ou avant connexion au démarrage, le PC détectera un hôte inaccessible, sans pouvoir distinguer ces causes d'une panne réseau. Aucun déverrouillage ou changement de politique Windows n'est effectué. Une console prête ne garantit pas la réussite d'une action Computer Use.
 
 Si l'activation des mises à jour distantes refuse le compte courant, vérifier le principal de HermesMonitorCollector et le compte Windows courant. Depuis la v0.5.2, les noms de comptes représentés différemment sont acceptés uniquement si leurs SID correspondent. En cas de compte différent ou non résolu, utiliser le compte qui exécute le collecteur ; ne pas modifier la tâche pour contourner ce contrôle.
 
@@ -155,7 +157,7 @@ Les deux contrôles sont indépendants et désactivés à l’installation. Vér
 | Internet (TCP) | Connexion TCP directe sur le port 443 de `1.1.1.1`, puis de `1.0.0.1` si nécessaire, sans résolution de nom ni envoi de contenu applicatif. | Un filtrage de ces adresses ou un proxy obligatoire peut faire échouer le contrôle alors que le navigateur fonctionne. |
 | DNS | Résolution système de `github.com`, puis de `slack.com` si nécessaire. Une réponse suffit. | Le cache local peut fournir la réponse. Le contrôle ne valide pas l’accès HTTPS aux deux services. |
 
-Si TCP fonctionne et que DNS échoue, vérifier en priorité la résolution de noms de la VM. Si les deux échouent, contrôler également la sortie réseau. Le widget du PC doit toujours pouvoir joindre Slack pour envoyer les notifications.
+Si TCP fonctionne et que DNS échoue, vérifier en priorité la résolution de noms de la VM. Si les deux échouent, contrôler également la sortie réseau. Le PC doit toujours pouvoir joindre Slack pour envoyer les notifications.
 
 ## Simuler un incident
 
@@ -176,3 +178,74 @@ Depuis la 0.5.7, le widget génère des résultats fictifs pour tester la détec
 - Si la case Slack est grisée, lire le motif affiché. Vérifier la machine, le type d’événement et l’activation dans **Paramètres → Notifications Slack**. La durée doit dépasser le délai d’alerte. La maintenance permet l’essai visuel et suspend les notifications. Un changement de webhook interrompt les envois de test restants.
 - La simulation utilise le même classement des événements et le même mécanisme d’envoi que le widget. Elle ne coupe aucune connexion et ne vérifie ni le réseau réel de la VM ni les contrôles du collecteur. Le délai démarre au lancement du test, indépendamment de la fréquence de collecte réelle. Une acceptation par Slack ne garantit pas la réception mobile.
 - Les compteurs de production, la liste des incidents et les statistiques de disponibilité utilisent uniquement les relevés réels. Un incident réel reste surveillé même pendant un test de même type sur la même machine. Le panneau affiche la simulation séparément. Le mode bandeau indique **[TEST]** et le mode hyperréduit affiche **T**.
+
+## Mode autonome
+
+À partir de la 0.6.0, les deux services sont facultatifs. Installer celui du PC pour superviser sans ouvrir la session du PC. Installer aussi celui de la VM pour savoir si Windows attend une connexion. La supervision ne démarre pas la VM Hyper-V, le Gateway, le proxy ni les applications métier. Elle ne modifie ni le PIN ni le verrouillage.
+
+| Fonction | Mode classique | Mode autonome |
+| --- | --- | --- |
+| Contrôles, incidents, disponibilité et Slack | Widget du PC | Service HermesMonitor du PC |
+| Lecture de la VM | Tâche démarrée à la connexion | Service HermesMonitorCollector de la VM |
+| Configuration, administration, simulations, notifications Windows | Widget | Widget |
+| Absence de session dans la VM | Collecteur généralement inaccessible | État de la console si le collecteur répond et que la console est exigée |
+
+### Préparer la migration
+
+1. Dans le widget, ouvrir **Paramètres → Général → Vérifier les mises à jour** puis **Mettre à jour et redémarrer**. Depuis le panneau **Infrastructure**, mettre aussi à jour le collecteur et attendre son retour en 0.6.0.
+2. Dans **Administrer → Configuration**, activer **Session Windows** et **Exiger une console active, déverrouillée et du bon compte** sur la VM. Dans **Notifications Slack**, vérifier que la VM, **Collecteur inaccessible**, **Anomalie de la console Windows requise** et **Signaler le retour à la normale** sont sélectionnés. Enregistrer. Laisser l’exigence de console locale décochée si le PC peut rester verrouillé.
+3. Vérifier que les deux machines utilisent Windows x64, Windows PowerShell 5.1, le Planificateur de tâches et le compilateur .NET Framework 4 du système. Le compte du widget sur le PC et celui du collecteur dans la VM doivent chacun pouvoir installer le service en administrateur et exécuter des tâches en mode batch. Utiliser uniquement des comptes et des scripts autorisés par l’entreprise. Ne pas changer les stratégies si ces opérations sont bloquées.
+4. La migration entraîne une brève interruption. Éviter les mises à jour simultanées. Si nécessaire, activer la maintenance de la VM pendant quelques minutes. Fermer le widget via **Quitter** dans la zone de notification une fois les paramètres enregistrés.
+
+### Installation depuis l’hôte Hyper-V
+
+Ouvrir **Windows PowerShell 5.1 64 bits en administrateur** sous le compte habituel du widget, dans le répertoire où se trouve `launch.bat`. Les commandes ci-dessous supposent que le nom Hyper-V de la VM est `Hermes`. Utiliser son nom réel, qui peut différer de son alias dans le widget.
+
+~~~powershell
+.\Manage-Service.ps1 -Role PC -Action Install
+.\Manage-Service.ps1 -Role PC -Action Status
+~~~
+
+Saisir le mot de passe Windows du compte du widget dans la boîte de dialogue. Le PIN Windows Hello ne convient pas. Attendre la confirmation du premier relevé. Pour la VM allumée, PowerShell Direct utilise le canal Hyper-V et le dossier de la tâche existante. Il ne nécessite aucune règle réseau supplémentaire.
+
+~~~powershell
+.\Manage-Service.ps1 -Role VM -VMName "Hermes" -Action Install
+.\Manage-Service.ps1 -Role VM -VMName "Hermes" -Action Status
+~~~
+
+Utiliser le compte Windows du collecteur avec son domaine ou le nom Windows de la VM, par exemple `DOMAINE\utilisateur`. Le paramètre `-VMName` cible la VM depuis le PC. Sans ce paramètre, la commande agit **sur la machine qui exécute PowerShell**. En l’absence de PowerShell Direct, exécuter la commande du rôle VM sans `-VMName` depuis le clone de la VM.
+
+### Vérifier le résultat
+
+- **Service** et **Worker** doivent indiquer `Running`, **ModeEnabled** doit indiquer `True`. Sur le PC, **LastSignal** doit progresser. Sur la VM, cette date indique le dernier démarrage du collecteur. Le code de tâche 267009 (0x41301) indique une tâche en cours. **Session** donne le dernier état WTS. Une observation périmée ne permet pas de confirmer une console prête.
+- Relancer le widget depuis une session normale avec `launch.bat`. Le panneau affiche **Service PC** et **Service VM**. Terminer la maintenance. On peut conserver le raccourci de démarrage du widget. Les envois Slack automatiques et le journal ont un seul responsable, le service du PC.
+- Pour vérifier le démarrage sans session lors d’une intervention planifiée, laisser le PC éveillé et le service actif, puis redémarrer la VM après sauvegarde des travaux. Attendre le retour du collecteur sans se connecter à la VM. Si Windows attend une connexion, le journal doit indiquer **Aucune session console ouverte**. Après le délai Slack et une collecte de confirmation, vérifier le canal. Ouvrir la session console attendue et vérifier la résolution. Un démarrage automatique de session peut rendre cette étape trop courte pour déclencher une alerte.
+- Pour vérifier le fonctionnement sans widget, le quitter pendant plusieurs minutes et le rouvrir. Contrôler que la durée mesurée dans **Incidents → Disponibilité** a progressé. La simulation reste une fonction du widget et ne valide pas à elle seule un redémarrage Windows.
+
+### Sécurité et exploitation
+
+Le service natif installé sous Program Files s’exécute sous le compte système. Son rôle se limite au contrôle de la console par WTS et à la supervision d’une tâche de nom fixe. Le code Python, Git et les accès à Hermes restent sous le compte utilisateur, dans une tâche de niveau limité sans bureau interactif. Les tâches sont `HermesMonitorWorker` et `HermesMonitorCollectorWorker`. Le Planificateur Windows conserve les informations de connexion nécessaires. Aucun mot de passe n’est écrit dans les fichiers de l’application ni passé en argument à un exécutable. Les secrets DPAPI, empreintes TLS et journaux existants restent dans le profil d’origine.
+
+Le service natif lit l’identité attendue lors de son installation. Le registre local ne reçoit que l’état de console et son horodatage pour la transmission au moteur. Le relais local `pc-status.json` sous `%LOCALAPPDATA%\HermesMonitor` contient les derniers relevés de supervision. Protéger ce dossier comme les journaux. Le service PC recharge les paramètres et le journal. Un signal absent depuis plus de 40 secondes déclenche un avertissement dans le widget. Vérifier alors **Status**, le Planificateur et les journaux Windows. Le widget évite de lancer automatiquement un deuxième émetteur.
+
+Les mises à jour depuis le widget continuent à mettre à jour le code Python. En mode service, le collecteur traite les demandes autorisées sous son compte limité et le service le relance. Le binaire de supervision protégé reste distinct. Toute modification ultérieure de ce binaire demandera une réinstallation explicite.
+
+Le PC doit rester sous tension, hors veille et connecté pour joindre Slack. Un arrêt du PC, un service PC arrêté, une stratégie d’entreprise ou une connexion Internet indisponible peuvent empêcher la notification. Les contrôles des applications liées au bureau peuvent signaler une anomalie avant la connexion. Le statut de console ne permet pas de distinguer une invite PIN d’une invite mot de passe.
+
+### Renouvellement et retour au mode classique
+
+Après un changement de mot de passe Windows, renouveler uniquement le rôle concerné puis vérifier son état avec **Status**.
+
+~~~powershell
+.\Manage-Service.ps1 -Role PC -Action Renew
+.\Manage-Service.ps1 -Role VM -VMName "Hermes" -Action Renew
+~~~
+
+Pour désinstaller les services, quitter le widget puis utiliser les commandes suivantes. Elles conservent les paramètres, les certificats et l’historique. La tâche de connexion du collecteur est réactivée si elle était active avant la migration. Relancer le widget avec `launch.bat`.
+
+~~~powershell
+.\Manage-Service.ps1 -Role VM -VMName "Hermes" -Action Remove
+.\Manage-Service.ps1 -Role PC -Action Remove
+~~~
+
+Si le premier démarrage échoue, l’installation tente de retirer les composants créés et de rétablir la tâche précédente. En cas d’erreur, vérifier les états avant de réessayer. Ne jamais communiquer le mot de passe, les jetons ou le webhook.

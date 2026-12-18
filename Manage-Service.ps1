@@ -35,15 +35,24 @@ function Invoke-HermesServiceSetup {
     $worker = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
     if ($Action -eq 'Status') {
         $info = if (Test-Path -LiteralPath $status) { Get-Item -LiteralPath $status }
+        $serviceState = if ($service) { [string]$service.Status } else { 'Not installed' }
+        $workerState = if ($worker) { [string]$worker.State } else { 'Not installed' }
+        $taskResult = if ($worker) { (Get-ScheduledTaskInfo -InputObject $worker).LastTaskResult }
+        $reg = Get-ItemProperty -LiteralPath ("HKLM:\SOFTWARE\HermesMonitor\" + $name) -Name Session -ErrorAction SilentlyContinue
+        $sessionState = 'unknown'
+        if ($serviceState -eq 'Running' -and $reg.Session -match '^(\d+)\|([a-z_]+)$') {
+            $age = [DateTime]::UtcNow - [DateTime]::FromFileTimeUtc([long]$Matches[1])
+            if ($age.TotalSeconds -le 15 -and $age.TotalSeconds -ge -2) { $sessionState = $Matches[2] }
+        }
         [pscustomobject]@{
             HostName = $env:COMPUTERNAME
             ServiceName = $name
-            Service = if ($service) { [string]$service.Status } else { 'Not installed' }
-            Worker = if ($worker) { [string]$worker.State } else { 'Not installed' }
-            Result = if ($worker) { (Get-ScheduledTaskInfo -InputObject $worker).LastTaskResult }
-            ModeEnabled = Test-Path -LiteralPath $marker
-            LastSignal = if ($info) { $info.LastWriteTime }
-            Session = (Get-ItemProperty -LiteralPath ("HKLM:\SOFTWARE\HermesMonitor\" + $name) -Name Session -ErrorAction SilentlyContinue).Session -replace '^\d+\|',''
+            Service = $serviceState
+            Worker = $workerState
+            Result = $taskResult
+            ModeEnabled = (Test-Path -LiteralPath $marker)
+            LastSignal = $info.LastWriteTime
+            Session = $sessionState
         }
         return
     }
@@ -109,7 +118,7 @@ function Invoke-HermesServiceSetup {
     }
     if ($Action -eq 'Renew') {
         if (-not $worker -or -not $service) { throw 'Install the service first.' }
-        Set-ScheduledTask -TaskName $taskName -TaskPath '\' -User $owner -Password $Credential.GetNetworkCredential().Password | Out-Null
+        Set-ScheduledTask -TaskName $taskName -TaskPath '\' -User $owner -Password ($Credential.GetNetworkCredential().Password) | Out-Null
         Restart-Service -Name $name
         Write-Output 'Windows task credentials renewed. Check Status.'
         return
@@ -139,10 +148,12 @@ function Invoke-HermesServiceSetup {
         if ($LASTEXITCODE -ne 0) { throw 'Unable to compile the Windows service.' }
         $registration = @{Root=$Root; OwnerSid=$identity.User.Value; LegacyEnabled=$wasEnabled; LegacyRunning=$wasRunning}
         $registration | ConvertTo-Json | Set-Content -LiteralPath $manifest -Encoding UTF8
+        & "$env:SystemRoot\System32\icacls.exe" $dir /setowner '*S-1-5-32-544' /T | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Failed to secure service files.' }
         $exec = New-ScheduledTaskAction -Execute $python -Argument ('-E -s "' + $script + '" ' + $Role) -WorkingDirectory $Root
         $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
         # The scheduler retains the credential. Never put the password on a command line or in the profile.
-        $registered = Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $exec -Settings $settings -User $owner -Password $Credential.GetNetworkCredential().Password -RunLevel Limited -Description $label
+        $registered = Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $exec -Settings $settings -User $owner -Password ($Credential.GetNetworkCredential().Password) -RunLevel Limited -Description $label
         $createdTask = $true
         if ($registered.Principal.LogonType -ne 'Password' -or $registered.Principal.RunLevel -ne 'Limited') {
             throw 'Unexpected task permissions.'
