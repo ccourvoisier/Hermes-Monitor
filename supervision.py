@@ -133,7 +133,9 @@ class ServiceView:
         if modified == self.last_read:
             return None
         state = read(self.path, {})
-        if not isinstance(state,dict) or not state.get("sequence") or not isinstance(state.get("records"),dict):
+        if (not isinstance(state,dict) or not state.get("sequence") or not isinstance(state.get("records"),dict)
+                or not isinstance(state.get("sampled"), (int, float))
+                or not 0 < state["sampled"] <= time.time() + 60):
             self.stale = True
             return None
         self.last_read = modified

@@ -164,6 +164,73 @@ class WorkerTests(unittest.TestCase):
 
 
 class ServiceIntegration(unittest.TestCase):
+    def test_pinned_service_status_console_transition_and_remote_restart(self):
+        import collector
+        import hashlib
+        import ssl
+        import threading
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            config, cert, key = base/"collector.json", base/"collector.pem", base/"collector.key"
+            created = threading.Event()
+            def initial(instance):
+                instance.cache = dict(schema=1, agents=[], checked_at=core.now(),
+                                      console_session={"state":"no_console"})
+                self.instance = instance
+                created.set()
+            def bind(*args):
+                self.server = server_type(*args)
+                return self.server
+            server_type = collector.ThreadingHTTPServer
+            with patch.multiple(collector, DATA=base, CONFIG=config, CERT=cert, KEY=key,
+                                ThreadingHTTPServer=bind, protect_config=lambda cfg:cfg,info=lambda:None), \
+                    patch("builtins.input",return_value=""),patch.object(collector.Collector,"poll",initial), \
+                    patch.dict(os.environ,HERMES_MONITOR_WORKER="VM"), \
+                    patch.object(remote_update,"STATUS",base/"job.json"),patch.object(remote_update,"scheduled") as legacy, \
+                    patch("slack_alerts.post",return_value=("",1)) as send:
+                collector.setup()
+                core.write(config,dict(core.read(config),port=0,token="test-read",update_token="test-admin"))
+                pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
+                server_thread = threading.Thread(target=collector.serve,daemon=True)
+                server_thread.start()
+                self.assertTrue(created.wait(5))
+                url = "https://127.0.0.1:" + str(self.server.server_address[1])
+                host = dict(name=VM,url=url,pin=pin,token="test-read",require_console=True)
+                cfg = dict(local=False,hosts=[host],slack=dict(enabled=True,hosts=[VM],events=["console"],
+                            delay=0,hook=SECRET,recovery=True))
+                core.write(base/"settings.json",cfg)
+                engine = Engine(base)
+                try:
+                    engine.cycle()
+                    self.assertTrue(engine.records[VM]["data"]["service_mode"])
+                    self.assertIn((VM,"console"),engine.journal.active)
+                    for i in range(50):
+                        if engine.slack.finish():
+                            break
+                        time.sleep(.02)
+                    self.assertEqual(send.call_count,1)
+                    self.instance.cache["console_session"]["state"]="ready"
+                    engine.next_poll = engine.slack.retry_after = 0
+                    engine.cycle()
+                    self.assertFalse(engine.journal.active)
+                    for i in range(50):
+                        if engine.slack.finish():
+                            break
+                        time.sleep(.02)
+                    self.assertEqual(send.call_count,2)
+                    with self.assertRaises(core.TokenRejected):
+                        core.remote_admin(url,"test-read",pin,"restart")
+                    self.assertTrue(core.remote_admin(url,"test-admin",pin,"restart")["accepted"])
+                    server_thread.join(8)
+                    self.assertFalse(server_thread.is_alive())
+                    self.assertEqual(remote_update.update_status()["state"],"success")
+                    legacy.assert_not_called()
+                finally:
+                    if server_thread.is_alive():
+                        self.server.shutdown()
+                        server_thread.join(3)
+                    engine.journal.db.close()
+
     def test_no_widget_required(self):
         cmd = "import supervision,worker,collector,sys; assert not any(m.startswith('PySide6') for m in sys.modules)"
         subprocess.run([sys.executable,"-c",cmd],cwd=ROOT,check=True,timeout=20)
