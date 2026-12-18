@@ -1,4 +1,4 @@
-"""Fixed-purpose collector update, executed by a separate local scheduled task."""
+"""Fixed-purpose maintenance. The service worker exits for a clean SCM-managed restart."""
 import os, sys, subprocess, time, contextlib
 from pathlib import Path
 from core import DATA, read, write, now, iso
@@ -30,6 +30,8 @@ def request_update(action="update"):
     if action not in ("update","restart"):raise ValueError("Invalid maintenance action")
     if update_status()["state"] in ("queued","running"):return False
     set_status("queued",VERSION,action)
+    if os.environ.get("HERMES_MONITOR_WORKER") == "VM":
+        return True
     try:scheduled("/Run","/TN",TASK)
     except Exception:
         set_status("failed",VERSION,action);raise
@@ -50,13 +52,16 @@ def restart_collector():
         set_status("success" if ok else "failed",VERSION,"restart")
     return 0 if ok else 1
 
-def run():
+def run(supervised=False):
     # Ignore manual invocations without an accepted local request.
     job=update_status()
     if job["state"]!="queued":return 1
     action=job["action"]
     set_status("running",VERSION,action)
     if action=="restart":
+        if supervised:
+            set_status("success",VERSION,action)
+            return 0
         return restart_collector()
     ok=False
     DATA.mkdir(parents=True,exist_ok=True)
@@ -67,21 +72,21 @@ def run():
             if git("status","--porcelain"):raise RuntimeError("Local changes: update refused")
             target=check_update()
             if target:
-                # The updater is a separate scheduled task, so ending the
-                # collector cannot terminate the updater's own process.
-                scheduled("/End","/TN",COLLECTOR)
-                time.sleep(2)
+                if not supervised:
+                    scheduled("/End","/TN",COLLECTOR)
+                    time.sleep(2)
                 git("merge","--ff-only",target[1],timeout=60)
                 subprocess.run([sys.executable,"-m","pip","install","-r",str(ROOT/"requirements.txt")],
                     cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=900)
-                subprocess.run([sys.executable,"-m","compileall","-q","collector.py","core.py","remote_update.py","administration.py","connectivity.py","credentials.py"],
+                subprocess.run([sys.executable,"-m","compileall","-q","collector.py","core.py","remote_update.py","administration.py","connectivity.py","credentials.py","worker.py","windows_session.py"],
                     cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=60)
             ok=True
     except Exception as e:
         with LOG.open("a",encoding="utf-8") as log:log.write("\nUpdate failed: "+type(e).__name__+"\n")
     finally:
-        try:scheduled("/Run","/TN",COLLECTOR)
-        except Exception:ok=False
+        if not supervised:
+            try:scheduled("/Run","/TN",COLLECTOR)
+            except Exception:ok=False
         set_status("success" if ok else "failed")
     return 0 if ok else 1
 if __name__=="__main__":raise SystemExit(run())

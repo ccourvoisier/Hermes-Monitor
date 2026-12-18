@@ -227,7 +227,8 @@ class AdminDialog(QDialog):
 
     def populate(self, result, action):
         s = result["settings"]
-        self.summary.setText(f'{result["host"]}  ·  v{result["version"]}  ·  {result["account"]}')
+        mode = "Service Windows" if result.get("service_mode") else "Session Windows"
+        self.summary.setText(f'{mode}  ·  {result["host"]}  ·  v{result["version"]}  ·  {result["account"]}')
         if action != "refresh" or result["revision"] != self.data.get("revision"):
             self.home.setText(s["home"])
             self.interval.setValue(s["interval"])

@@ -1,4 +1,7 @@
 $ErrorActionPreference = 'Stop'
+if (Get-Service -Name 'HermesMonitorCollector' -ErrorAction SilentlyContinue) {
+    throw 'Service mode is installed. Remove the VM service before changing the legacy task.'
+}
 $root = $PSScriptRoot
 $python = Join-Path $root '.venv\Scripts\python.exe'
 $script = Join-Path $root 'remote_update.py'

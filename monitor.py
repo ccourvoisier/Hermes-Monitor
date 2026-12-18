@@ -1,14 +1,14 @@
 """Hermes Monitor desktop UI. Monitoring and remote administration."""
 import os, sys, json, time, threading, queue, subprocess
 from pathlib import Path
-from concurrent.futures import ThreadPoolExecutor
+from supervision import DEFAULT, fetch_all, ServiceView
 from PySide6.QtCore import Qt, QTimer, QPoint
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QIcon, QFont
 from PySide6.QtWidgets import (QApplication,QWidget,QFrame,QLabel,QPushButton,QHBoxLayout,QVBoxLayout,
     QScrollArea,QDialog,QFormLayout,QSpinBox,QDoubleSpinBox,QCheckBox,QLineEdit,QListWidget,
     QTabWidget,QInputDialog,QMessageBox,QSystemTrayIcon,QMenu,QDialogButtonBox)
-from core import DATA, HOME, read, write, snapshot, remote, remote_update, TokenRejected
-from credentials import AdminTokens, PREFIX, protect_config, reveal
+from core import DATA, read, write, remote_update, TokenRejected
+from credentials import AdminTokens, PREFIX, protect_config
 from admin_dialog import AdminDialog
 from slack_alerts import SlackAlerts, observations, EVENTS
 from incidents import IncidentStore
@@ -23,9 +23,6 @@ from viewmodel import LABELS,COLORS,rows,counts,health_state,local_date,console_
 from docking import Rect, top_position, horizontal_fraction
 
 CONFIG=DATA/"settings.json"
-DEFAULT=dict(mode="hyper",position="+40+40",mini_width=150,mini_height=24,mini_font=11,opacity=1.0,
-             always_on_top=True,interval=30,local=True,home=str(HOME),proxy_port=0,hosts=[],notifications=True,
-             check_internet=False,check_dns=False,hover=True,collapse=True,auto_dock=True,dock_fraction=.75,dock_screen="",require_local_console=False,local_console_notify=True)
 STYLE="""
 QWidget { font-family: Segoe UI; font-size: 12px; color: #e8edf4; }
 QFrame#surface { background:#171d26; border:1px solid #38414e; border-radius:12px; }
@@ -46,23 +43,6 @@ QScrollArea { background:transparent; border:none; }
 QScrollBar:vertical { background:#171d26; width:7px; }
 QScrollBar::handle:vertical { background:#526174; border-radius:3px; min-height:20px; }
 """
-def fetch_all(cfg):
-    calls={}
-    def local_snapshot():
-        result=snapshot(Path(cfg["home"]),cfg["proxy_port"])
-        result.update(connectivity.probe(cfg.get("check_internet"),cfg.get("check_dns")))
-        return result
-    if cfg["local"]: calls["LOCAL"]=local_snapshot
-    for h in cfg["hosts"]:
-        calls[h["name"]]=lambda h=h:remote(h["url"],reveal(h["token"]),h["pin"])
-    result={}
-    if calls:
-        with ThreadPoolExecutor(max_workers=min(8,len(calls))) as pool:
-            futures={k:pool.submit(v) for k,v in calls.items()}
-            for name,f in futures.items():
-                try: result[name]={"data":f.result()}
-                except Exception as e:result[name]={"error":type(e).__name__+": "+str(e)[:160]}
-    return result
 def label(text="",muted=False,color=None):
     w=QLabel(str(text))
     w.setTextFormat(Qt.TextFormat.PlainText)
@@ -90,10 +70,11 @@ class Monitor(QWidget):
         super().__init__()
         saved=read(CONFIG,{}) or {}
         self.cfg={**DEFAULT,**saved}
+        self.service=ServiceView(DATA)
         self.journal=IncidentStore(DATA/"incidents.sqlite3")
         self.slack=SlackAlerts(DATA/"slack-delivery.json", self.journal)
         self.simulation=Simulation(self.journal, self.notify)
-        self.slack.configure(self.cfg.get("slack",{}))
+        if not self.service.enabled:self.slack.configure(self.cfg.get("slack",{}))
         self.admin_tokens=AdminTokens(DATA/"admin-tokens")
         if self.cfg["mode"] in ("mini","compact","detail"):
             self.cfg["mode"]={"mini":"hyper","compact":"normal","detail":"panel"}[self.cfg["mode"]]
@@ -232,6 +213,7 @@ class Monitor(QWidget):
         items=rows(self.records,self.cache);checks=console_checks(self.records,self.cfg);nums=with_console_counts(items,checks)
         expected=int(bool(self.cfg["local"]))+len(self.cfg["hosts"])
         health=health_state(self.records,expected);connected=sum("data" in r for r in self.records.values())
+        if self.service.stale:health="error"
         surface,l=frame("surface",self.mode!="panel");self.layout_root.addWidget(surface)
         if self.mode=="hyper":
             l.setContentsMargins(4,1,4,1);l.setSpacing(2)
@@ -278,6 +260,8 @@ class Monitor(QWidget):
         for k,name in LABELS.items():
             b=button(f"{nums[k]}  {name if k!='idle' else 'N/S'}",lambda k=k:self.select(k));b.setToolTip(name+" — agents et anomalies console");b.setCheckable(True);b.setChecked(self.filter==k);b.setStyleSheet("color:"+COLORS[k]);filters.addWidget(b)
         l.addLayout(filters)
+        if self.service.enabled:
+            l.addWidget(label(self.service.label(),color=COLORS["error" if self.service.stale else "ok"]))
         if self.slack.error:
             warning=label("Slack · "+self.slack.error,color=COLORS["warning"])
             warning.setWordWrap(True);l.addWidget(warning)
@@ -308,7 +292,7 @@ class Monitor(QWidget):
             if h!="LOCAL" and d:
                 update_info=d.get("remote_update") or {}
                 state=update_info.get("state","idle")
-                text="Collecteur v"+str(d.get("version","?"))
+                text=("Service VM v" if d.get("service_mode") else "Collecteur v")+str(d.get("version","?"))
                 if h in self.remote_pending:text+=" · Demande en cours"
                 elif update_info.get("action")=="restart":
                     text+=" · "+{"success":"Tâche de redémarrage lancée","failed":"Échec du redémarrage"}.get(state,"Redémarrage en cours")
@@ -464,7 +448,9 @@ class Monitor(QWidget):
         threading.Thread(target=worker,daemon=True).start()
     def clear_filters(self):
         self.filter=self.host_filter="all";self.render()
-    def refresh(self):self.next_poll=0
+    def refresh(self):
+        self.next_poll=0
+        self.service.refresh()
     def notify(self,title,msg):
         if self.cfg["notifications"] and self.tray.supportsMessages():self.tray.showMessage(title,msg,QSystemTrayIcon.MessageIcon.Information,5000)
     def open_simulation(self,host=None,parent=None):
@@ -485,9 +471,12 @@ class Monitor(QWidget):
             dlg.deleteLater()
             self.refresh()
             self.render()
-    def alerts(self):
-        self.journal.observe(self.records,self.cfg)
-        self.slack.observe(self.records,self.cfg)
+    def alerts(self,managed=False):
+        if managed:
+            self.journal.reload()
+        else:
+            self.journal.observe(self.records,self.cfg)
+            self.slack.observe(self.records,self.cfg)
         checks=console_checks(self.records,self.cfg)
         for host,check in checks.items():
             previous=self.console_seen.get(host)
@@ -510,7 +499,38 @@ class Monitor(QWidget):
                 text="Collecte locale rétablie" if pair==("LOCAL","offline") else EVENTS[event][1]
                 self.notify("Hermes Monitor",host+" — "+text)
         self.previous={pair:v for pair,v in self.previous.items() if pair in self.journal.active}
+    def consume(self,records,when,managed):
+        self.records=records
+        self.last=time.strftime("%H:%M:%S",time.localtime(when))
+        for h,r in records.items():
+            if "data" in r:self.cache[h]=r["data"]
+        self.cache={h:d for h,d in self.cache.items() if h in records}
+        self.alerts(managed)
+        if not self.dialog_open:self.render()
+
+    def poll_service(self):
+        view=self.service
+        old=(view.enabled,view.stale,view.error)
+        sample=view.poll()
+        if old[0] and not view.enabled:
+            self.slack=SlackAlerts(DATA/"slack-delivery.json",self.journal)
+            self.journal.reload()
+            self.journal.last.clear()
+            self.next_poll=0
+        if view.enabled:
+            if view.stale and self.records:
+                self.records={}
+                self.last="—"
+            if view.error!=self.slack.error and view.error:
+                self.notify("Hermes Monitor",view.error)
+            self.slack.error=view.error
+            if sample:
+                self.consume(sample["records"],sample["sampled"],True)
+                return
+        if old!=(view.enabled,view.stale,view.error) and not self.dialog_open:self.render()
+
     def tick(self):
+        self.poll_service()
         if self.simulation.running:
             active=self.simulation.active
             self.simulation.tick(self.cfg)
@@ -524,12 +544,10 @@ class Monitor(QWidget):
             try:kind,val=self.q.get_nowait()
             except queue.Empty:break
             if kind=="data":
-                self.busy=False;self.records=val;self.last=time.strftime("%H:%M:%S");self.next_poll=time.monotonic()+max(10,int(self.cfg["interval"]))
-                for h,r in val.items():
-                    if "data" in r:self.cache[h]=r["data"]
-                self.cache={h:d for h,d in self.cache.items() if h in val}
-                self.alerts()
-                if not self.dialog_open:self.render()
+                self.busy=False
+                if not self.service.enabled:
+                    self.next_poll=time.monotonic()+max(10,int(self.cfg["interval"]))
+                    self.consume(val,time.time(),False)
             elif kind=="slack_test":
                 self.journal.delivered([("LOCAL","test","Test")],val)
             elif kind=="collector_update":
@@ -560,7 +578,7 @@ class Monitor(QWidget):
                 manual=self.update_manual;self.update_manual=False
                 self.sync_update_widgets()
                 if manual and not self.dialog_open:self.message("Mise à jour",val[0],QMessageBox.Icon.Warning)
-        if not self.busy and time.monotonic()>=self.next_poll:
+        if not self.service.enabled and not self.busy and time.monotonic()>=self.next_poll:
             self.busy=True;cfg=json.loads(json.dumps(self.cfg))
             def worker():
                 try:r=fetch_all(cfg)
@@ -655,7 +673,9 @@ class Monitor(QWidget):
             scroll=QScrollArea();scroll.setWidgetResizable(True);scroll.setWidget(page)
             tabs.addTab(scroll,title)
         dlg.resize(560,min(720,self.screen().availableGeometry().height()-60))
-        layout=QVBoxLayout(general);form=QFormLayout();layout.addLayout(form);widgets={}
+        layout=QVBoxLayout(general)
+        layout.addWidget(label(self.service.label(),color=COLORS["warning" if self.service.stale else "ok"]))
+        form=QFormLayout();layout.addLayout(form);widgets={}
         layout.setSpacing(4);form.setVerticalSpacing(4)
         for k,t,lo,hi in (("mini_width","Largeur hyperréduite",110,1200),("mini_height","Hauteur hyperréduite",20,80),("mini_font","Taille police",8,22),("interval","Fréquence (secondes)",10,600),("proxy_port","Port HTTP /health (0 = désactivé)",0,65535)):
             w=QSpinBox();w.setRange(lo,hi);w.setValue(int(self.cfg[k]));form.addRow(t,w);widgets[k]=w
@@ -745,7 +765,7 @@ class Monitor(QWidget):
                 if not any(self.admin_tokens.key(old)==self.admin_tokens.key(h) for h in hosts):
                     self.forget_admin(old,dlg)
             self.cfg=updated
-            self.slack.configure(options)
+            if not self.service.enabled:self.slack.configure(options)
             install_requested=install_after
             dlg.accept()
         bb=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel)

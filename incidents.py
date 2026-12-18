@@ -37,11 +37,11 @@ class IncidentStore:
             self.db.executescript(SCHEMA)
             self.error = "Historique indisponible sur disque. Suivi temporaire en mémoire."
         self.db.row_factory = sqlite3.Row
-        self.pauses = dict(self.db.execute("SELECT host, until FROM maintenance"))
         self.acked = set()
         self.reload()
 
     def reload(self):
+        self.pauses = dict(self.db.execute("SELECT host, until FROM maintenance"))
         self.active = {(r["host"], r["event"]): r for r in
                        self.db.execute("SELECT * FROM incidents WHERE ended IS NULL")}
         self.acked = {pair for pair, row in self.active.items() if row["acknowledged"] is not None}

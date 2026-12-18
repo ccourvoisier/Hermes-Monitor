@@ -23,7 +23,7 @@ class SlackSettings(QWidget):
         self.enabled = QCheckBox("Envoyer les alertes sur Slack depuis ce PC")
         self.enabled.setChecked(opts.get("enabled", False))
         layout.addWidget(self.enabled)
-        self.note("Le widget doit rester ouvert et connecté. Seuls le nom affiché de la machine et le type d’incident sont envoyés.")
+        self.note("Le PC doit rester éveillé et connecté. Sans service autonome, garde le widget ouvert. Seuls le nom affiché et le type d’incident sont envoyés.")
         row = QHBoxLayout()
         self.edit = QLineEdit()
         self.edit.setEchoMode(QLineEdit.EchoMode.Password)
