@@ -45,7 +45,7 @@ Si le script échoue, lire l'erreur et corriger avant de relancer. Le PC n'exéc
 ## Désinstallation
 Quitter le widget via l'icône de notification. Sur la VM, arrêter puis supprimer la tâche HermesMonitorCollector. Supprimer le raccourci de démarrage automatique puis le dossier Git. Les paramètres restent conservés dans %LOCALAPPDATA%\HermesMonitor.
 
-## Interface v0.5.6 (PySide6)
+## Interface v0.5.7 (PySide6)
 Trois modes : hyperréduit (150 × 24 px par défaut, quatre compteurs colorés), bandeau texte et panneau permanent avec cartes filtrables. Les zéros sont grisés ; le point indique l'état des hôtes/collecte. Une activité non observable et les agents d'un hôte hors ligne sont classés Attention. Les dernières données sont conservées en mémoire pendant la session du widget, signalées obsolètes. Les paramètres graphiques sont configurables. Survol optionnel, clic pour filtrer, retour automatique optionnel. Le bouton **Incidents** ouvre le journal local. Le point de santé passe au rouge si un contrôle réseau échoue. Les compteurs restent dédiés aux agents et aux anomalies de console.
 
 ## Diagnostic de démarrage
@@ -156,3 +156,23 @@ Les deux contrôles sont indépendants et désactivés à l’installation. Vér
 | DNS | Résolution système de `github.com`, puis de `slack.com` si nécessaire. Une réponse suffit. | Le cache local peut fournir la réponse. Le contrôle ne valide pas l’accès HTTPS aux deux services. |
 
 Si TCP fonctionne et que DNS échoue, vérifier en priorité la résolution de noms de la VM. Si les deux échouent, contrôler également la sortie réseau. Le widget du PC doit toujours pouvoir joindre Slack pour envoyer les notifications.
+
+## Simuler un incident
+
+Depuis la 0.5.7, le widget génère des résultats fictifs pour tester la détection et les notifications. La simulation fonctionne sur le PC avec les collecteurs existants. Aucun accès administrateur, changement réseau ou redémarrage de la VM n’est nécessaire.
+
+### Essai avec une VM et Slack
+
+1. Dans **Paramètres → Général**, cliquer sur **Vérifier les mises à jour** puis **Mettre à jour et redémarrer**. Le widget doit afficher au moins la version 0.5.7.
+2. Ouvrir **Incidents → Simuler un incident**. Le menu de la zone de notification propose aussi **Simuler un incident**. Depuis **Administrer → Diagnostic et maintenance**, le bouton présélectionne le collecteur.
+3. Choisir la VM, **Collecteur inaccessible** et **90 s** pour un délai Slack de 60 secondes. Les autres scénarios couvrent le verrouillage de la console, le Gateway arrêté ou dégradé, le proxy indisponible, une tâche Hermes en échec, Internet et le DNS. Sur le PC local, le scénario du collecteur simule un échec de la collecte locale.
+4. Pour un essai à l’écran, laisser les deux cases décochées. Pour le téléphone, cocher **Envoyer sur Slack [TEST]**, cliquer sur **Lancer le test** puis confirmer. Les messages sont réellement publiés dans le canal configuré. Les notifications Windows sont facultatives et indépendantes de Slack.
+5. Le compte à rebours démarre. Avec ces réglages, l’alerte part après environ 60 secondes et le rétablissement se déclenche à 90 secondes. Le widget ne transmet la résolution que si Slack a accepté l’alerte et si **Signaler le retour à la normale** est activé. **Rétablir maintenant** termine la panne plus tôt. Avant le premier envoi, cette action annule les deux messages.
+6. La fenêtre peut être fermée pendant le test. Laisser le widget en marche. Cliquer sur la bannière **[TEST]** du panneau permanent pour retrouver le test en cours. Les envois acceptés ou en échec restent consultables sous **Incidents → Envois Slack** avec le préfixe **[TEST]**.
+
+### Limites et diagnostic
+
+- Un seul test à la fois, de 10 à 7 200 secondes. Le widget ne programme ni rappel ni nouvelle tentative automatique pour les messages de simulation. Une fermeture complète du widget interrompt le test.
+- Si la case Slack est grisée, lire le motif affiché. Vérifier la machine, le type d’événement et l’activation dans **Paramètres → Notifications Slack**. La durée doit dépasser le délai d’alerte. La maintenance permet l’essai visuel et suspend les notifications. Un changement de webhook interrompt les envois de test restants.
+- La simulation utilise le même classement des événements et le même mécanisme d’envoi que le widget. Elle ne coupe aucune connexion et ne vérifie ni le réseau réel de la VM ni les contrôles du collecteur. Le délai démarre au lancement du test, indépendamment de la fréquence de collecte réelle. Une acceptation par Slack ne garantit pas la réception mobile.
+- Les compteurs de production, la liste des incidents et les statistiques de disponibilité utilisent uniquement les relevés réels. Un incident réel reste surveillé même pendant un test de même type sur la même machine. Le panneau affiche la simulation séparément. Le mode bandeau indique **[TEST]** et le mode hyperréduit affiche **T**.

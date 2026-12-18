@@ -139,6 +139,10 @@ class AdminDialog(QDialog):
         self.restart = QPushButton("Redémarrer le collecteur")
         self.restart.clicked.connect(lambda: self.confirm("restart"))
         row.addWidget(self.force)
+        if hasattr(owner, "open_simulation"):
+            simulate = QPushButton("Simuler un incident")
+            simulate.clicked.connect(lambda: owner.open_simulation(host["name"], self))
+            row.addWidget(simulate)
         row.addWidget(self.restart)
         actions.addLayout(row)
         self.status = QLabel()

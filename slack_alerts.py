@@ -116,6 +116,8 @@ class SlackAlerts:
         self.error = ""
 
     def persist(self):
+        if self.path is None:
+            return
         try:
             write(self.path, {"destination": self.destination, "sent": sorted(self.sent),
                               "last_sent": {k: self.last_sent[k] for k in self.sent if k in self.last_sent}})
@@ -133,14 +135,14 @@ class SlackAlerts:
             self.last_sent.clear()
             self.error = ""
             self.retry_after = 0
-            saved = read(self.path, {}) if dest else {}
+            saved = read(self.path, {}) if dest and self.path is not None else {}
             if isinstance(saved, dict) and saved.get("destination") == dest and isinstance(saved.get("sent"), list):
                 self.sent.update(k for k in saved["sent"] if isinstance(k, str))
                 stamps = saved.get("last_sent", {})
                 for k in self.sent:
                     value = stamps.get(k) if isinstance(stamps, dict) else None
                     self.last_sent[k] = value if type(value) is int else int(time.time())
-            elif self.path.exists():
+            elif self.path is not None and self.path.exists():
                 self.persist()
         allowed = {key(h, e) for h in opts.get("hosts", []) for e in opts.get("events", [])}
         self.pending = {k: t for k, t in self.pending.items() if k in allowed}
@@ -225,7 +227,9 @@ class SlackAlerts:
             return
         self.inflight = True
         dest, hook = self.destination, opts["hook"]
-        text = "Hermes Monitor\n" + "\n".join(lines)
+        # A memory-only sender is reserved for simulations. No unmarked test messages.
+        title = "[TEST] Hermes Monitor" if self.path is None else "Hermes Monitor"
+        text = title + "\n" + "\n".join(lines)
 
         def worker():
             try:

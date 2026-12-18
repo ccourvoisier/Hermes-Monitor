@@ -13,6 +13,8 @@ from admin_dialog import AdminDialog
 from slack_alerts import SlackAlerts, observations, EVENTS
 from incidents import IncidentStore
 from incident_dialog import IncidentDialog
+from simulation import Simulation, title as scenario_title
+from simulation_dialog import SimulationDialog
 import connectivity
 from slack_settings import SlackSettings
 from updater import check_update as git_check
@@ -90,6 +92,7 @@ class Monitor(QWidget):
         self.cfg={**DEFAULT,**saved}
         self.journal=IncidentStore(DATA/"incidents.sqlite3")
         self.slack=SlackAlerts(DATA/"slack-delivery.json", self.journal)
+        self.simulation=Simulation(self.journal, self.notify)
         self.slack.configure(self.cfg.get("slack",{}))
         self.admin_tokens=AdminTokens(DATA/"admin-tokens")
         if self.cfg["mode"] in ("mini","compact","detail"):
@@ -114,6 +117,7 @@ class Monitor(QWidget):
             menu.addAction(t,lambda k=k:self.set_mode(k))
         menu.addSeparator();menu.addAction("Ancrer en haut automatiquement",self.enable_dock);menu.addAction("Actualiser",self.refresh);menu.addAction("Paramètres",self.settings)
         menu.addAction("Incidents et maintenance",self.open_incidents)
+        menu.addAction("Simuler un incident",lambda:self.open_simulation())
         menu.addAction("Mise à jour",lambda:self.check_update(True));menu.addAction("Quitter",self.quit_app)
         self.tray.setContextMenu(menu);self.tray.activated.connect(lambda reason:self.toggle_visibility() if reason==QSystemTrayIcon.ActivationReason.Trigger else None);self.tray.show()
         self.hover_timer=QTimer(self);self.hover_timer.setSingleShot(True);self.hover_timer.timeout.connect(self.hover_expand)
@@ -169,7 +173,10 @@ class Monitor(QWidget):
             self.journal.db.close()
             event.accept()
         else:self.save();self.hide();event.ignore()
-    def quit_app(self):
+    def quit_app(self, *, update_confirmed=False):
+        if not update_confirmed and self.simulation.running and self.message("Simulation en cours",
+                "Quitter interrompra le test et les envois restants. Quitter maintenant ?",
+                QMessageBox.Icon.Question)!=QMessageBox.StandardButton.Yes:return
         self.save();self.exiting=True;self.tray.hide();QApplication.quit()
     def mousePressEvent(self,event):
         if event.button()==Qt.MouseButton.LeftButton:
@@ -228,8 +235,10 @@ class Monitor(QWidget):
         surface,l=frame("surface",self.mode!="panel");self.layout_root.addWidget(surface)
         if self.mode=="hyper":
             l.setContentsMargins(4,1,4,1);l.setSpacing(2)
-            brand=button("",lambda:self.set_mode("panel"),"Hermes Monitor")
-            brand.setIcon(icon());brand.setObjectName("mini");brand.setFixedWidth(20);l.addWidget(brand)
+            brand=button("T" if self.simulation.running else "",lambda:self.set_mode("panel"),
+                         "[TEST] Simulation en cours" if self.simulation.running else "Hermes Monitor")
+            if not self.simulation.running:brand.setIcon(icon())
+            brand.setObjectName("mini");brand.setFixedWidth(20);l.addWidget(brand)
             for k,name in LABELS.items():
                 if k=="idle":continue
                 b=button(str(nums[k]),lambda k=k:self.select(k),name+" : "+str(nums[k])+" (agents + anomalies console)");b.setObjectName("mini")
@@ -242,7 +251,7 @@ class Monitor(QWidget):
             return
         if self.mode=="normal":
             l.setContentsMargins(7,3,7,3)
-            b=button("H",lambda:self.set_mode("panel"));l.addWidget(b)
+            b=button("[TEST]" if self.simulation.running else "H",lambda:self.set_mode("panel"));l.addWidget(b)
             for k,name in LABELS.items():
                 if k=="idle":continue
                 b=button(f"{nums[k]} {name.lower()}",lambda k=k:self.select(k));b.setStyleSheet("color:"+(COLORS[k] if nums[k] else "#59616d"));l.addWidget(b)
@@ -259,6 +268,12 @@ class Monitor(QWidget):
         for text,fn,tip in (("↻",self.refresh,"Actualiser"),("⚙",self.settings,"Paramètres"),("⌃",lambda:self.set_mode("normal"),"Bandeau"),("−",lambda:self.set_mode("hyper"),"Hyperréduit")):
             header.addWidget(button(text,fn,tip))
         l.addLayout(header)
+        if self.simulation.running:
+            run=self.simulation
+            text=scenario_title(run.host,run.event) if run.active else "Rétabli · envoi en cours"
+            test=button(f"[TEST] {run.host[:22]} · {text}",self.open_simulation,"Voir ou rétablir la simulation")
+            test.setStyleSheet("background:#293647;color:#ffabae;")
+            l.addWidget(test)
         filters=QHBoxLayout()
         for k,name in LABELS.items():
             b=button(f"{nums[k]}  {name if k!='idle' else 'N/S'}",lambda k=k:self.select(k));b.setToolTip(name+" — agents et anomalies console");b.setCheckable(True);b.setChecked(self.filter==k);b.setStyleSheet("color:"+COLORS[k]);filters.addWidget(b)
@@ -452,6 +467,14 @@ class Monitor(QWidget):
     def refresh(self):self.next_poll=0
     def notify(self,title,msg):
         if self.cfg["notifications"] and self.tray.supportsMessages():self.tray.showMessage(title,msg,QSystemTrayIcon.MessageIcon.Information,5000)
+    def open_simulation(self,host=None,parent=None):
+        if self.dialog_open and parent is None:return
+        dialog=SimulationDialog(self,parent or self,host)
+        try:self.exec_foreground(dialog)
+        finally:
+            dialog.timer.stop()
+            dialog.deleteLater()
+            if not self.dialog_open:self.render()
     def open_incidents(self):
         if self.dialog_open:return
         hosts=(["LOCAL"] if self.cfg["local"] else [])+[h["name"] for h in self.cfg["hosts"]]
@@ -488,6 +511,11 @@ class Monitor(QWidget):
                 self.notify("Hermes Monitor",host+" — "+text)
         self.previous={pair:v for pair,v in self.previous.items() if pair in self.journal.active}
     def tick(self):
+        if self.simulation.running:
+            active=self.simulation.active
+            self.simulation.tick(self.cfg)
+            if not self.dialog_open and (active!=self.simulation.active or not self.simulation.running):
+                self.render()
         prior=self.slack.error
         if self.slack.finish() and self.slack.error!=prior:
             if self.slack.error:self.notify("Hermes Monitor · Slack",self.slack.error)
@@ -604,14 +632,15 @@ class Monitor(QWidget):
         return value,accepted
     def open_update(self):
         if not self.update or self.dialog_open:return
-        if self.message("Mise à jour","Installer "+self.update[0]+" et redémarrer ?",QMessageBox.Icon.Question)!=QMessageBox.StandardButton.Yes:return
+        warning="Le redémarrage interrompra la simulation en cours. " if self.simulation.running else ""
+        if self.message("Mise à jour",warning+"Installer "+self.update[0]+" et redémarrer ?",QMessageBox.Icon.Question)!=QMessageBox.StandardButton.Yes:return
         try:
             self.save();root=Path(__file__).resolve().parent
             python=Path(sys.executable).with_name("python.exe")
             if not python.is_file():raise RuntimeError("Python console introuvable")
             subprocess.Popen([str(python),str(root/"updater.py"),"--wait-pid",str(os.getpid()),"--restart"],cwd=str(root),creationflags=getattr(subprocess,"CREATE_NEW_CONSOLE",0))
         except Exception as e:self.message("Mise à jour",str(e),QMessageBox.Icon.Warning);return
-        self.quit_app()
+        self.quit_app(update_confirmed=True)
     def settings(self):
         if self.dialog_open:return
         self.dialog_open=True;self.collapse_timer.stop();self.hover_timer.stop()

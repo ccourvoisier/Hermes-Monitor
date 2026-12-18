@@ -35,7 +35,7 @@ def display(host):
 
 
 def delivery_label(row):
-    resolved = row["kind"] == "Résolution"
+    resolved = row["kind"] in ("Résolution", "[TEST] Résolution")
     if row["event"] == "offline" and row["host"] == "LOCAL":
         return "Collecte locale rétablie" if resolved else "Collecte locale impossible"
     if row["event"] in EVENTS:
@@ -156,6 +156,12 @@ class IncidentDialog(QDialog):
         self.summary.setObjectName("muted")
         footer.addWidget(self.summary)
         footer.addStretch()
+        self.simulator = getattr(owner, "simulation", None)
+        if self.simulator:
+            self.simulate = QPushButton("Simuler un incident")
+            self.simulate.setObjectName("primary")
+            self.simulate.clicked.connect(lambda: owner.open_simulation(self.filter.currentData(), self))
+            footer.addWidget(self.simulate)
         close = QPushButton("Fermer")
         close.clicked.connect(self.accept)
         footer.addWidget(close)
@@ -195,6 +201,8 @@ class IncidentDialog(QDialog):
 
     def refresh(self):
         stamp = int(time.time())
+        if self.simulator:
+            self.simulate.setText("Voir le test en cours" if self.simulator.running else "Simuler un incident")
         host = self.filter.currentData()
         hosts = [host] if host else self.hosts
         paused = [h for h in hosts if self.journal.muted(h)]
