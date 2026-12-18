@@ -1,5 +1,6 @@
 """Read-only Windows console checks. No desktop capture, credentials or account names exported."""
 import os
+import time
 import ctypes as c
 from ctypes import wintypes as w
 import psutil
@@ -23,9 +24,39 @@ def evaluate_console(session_id, user, protocol, connection, locked, account_mat
     if user is True and protocol==0 and connection==0 and locked is False and account_match is True:return "ready"
     return "unknown"
 
+def service_console(value, now):
+    """Only trust a recent observation from the protected SCM host."""
+    raw, _, state = value.partition("|")
+    if state not in ("unknown","no_console","wrong_user","not_console","inactive","locked","ready"):
+        return "unknown"
+    try:
+        age = now - (int(raw) / 10_000_000 - 11644473600)
+    except (ValueError, OverflowError):
+        return "unknown"
+    return state if -2 <= age <= 15 else "unknown"
+
+
+def service_state(role):
+    import winreg
+    name = "HermesMonitorCollector" if role == "VM" else "HermesMonitor"
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, "SOFTWARE\\HermesMonitor\\" + name,
+                            0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            value = winreg.QueryValueEx(key, "Session")[0]
+            return service_console(value, time.time())
+    except (OSError, AttributeError):
+        return "unknown"
+
+
 def console_status():
     result={"state":"unknown","session_id":None,"locked":None,"expected_user":None}
     if os.name!="nt":return result
+    role = os.environ.get("HERMES_MONITOR_WORKER")
+    if role in ("PC","VM"):
+        state = service_state(role)
+        result.update(state=state, locked={"locked": True, "ready": False}.get(state),
+                      expected_user={"wrong_user": False, "ready": True, "locked": True}.get(state))
+        return result
     try:
         kernel=c.WinDLL("kernel32",use_last_error=True)
         api=c.WinDLL("wtsapi32",use_last_error=True)

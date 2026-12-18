@@ -130,7 +130,8 @@ class Collector:
         with self.lock:
             if not self.cache:
                 raise RequestError(503)
-            return dict(self.cache, remote_update_enabled=enabled, remote_update=update_status(),
+            return dict(self.cache, service_mode=os.environ.get("HERMES_MONITOR_WORKER")=="VM",
+                        remote_update_enabled=enabled, remote_update=update_status(),
                         require_console=self.settings["require_console"],
                         admin_capabilities=list(CAPABILITIES) if enabled else [])
 
@@ -166,7 +167,7 @@ class Collector:
             account = psutil.Process().username()
         except (psutil.Error, OSError):
             account = "?"
-        return dict(admin_schema=1, instance=self.instance, host=socket.gethostname(), version=VERSION, account=account,
+        return dict(admin_schema=1, service_mode=os.environ.get("HERMES_MONITOR_WORKER")=="VM", instance=self.instance, host=socket.gethostname(), version=VERSION, account=account,
                     revision=self.revision, settings=self.settings, proxy_port=self.port,
                     uptime=int(time.monotonic()-self.started), checked_at=self.cache.get("checked_at"),
                     internet=self.cache.get("internet"), dns=self.cache.get("dns"),

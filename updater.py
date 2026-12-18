@@ -40,7 +40,10 @@ def install_update():
         git("merge","--ff-only",update[1],timeout=60)
     else:print("Code déjà à jour.",flush=True)
     subprocess.run([sys.executable,"-m","pip","install","-r",str(ROOT/"requirements.txt")],cwd=ROOT,check=True)
-    subprocess.run([sys.executable,"-m","compileall","-q","monitor.py","collector.py","core.py","updater.py","admin_dialog.py","connectivity.py","incident_dialog.py","incidents.py","simulation.py","simulation_dialog.py","slack_alerts.py","slack_settings.py","administration.py","credentials.py"],cwd=ROOT,check=True)
+    subprocess.run([sys.executable,"-m","compileall","-q","monitor.py","collector.py","core.py","updater.py","admin_dialog.py","connectivity.py","incident_dialog.py","incidents.py","simulation.py","simulation_dialog.py","worker.py","supervision.py","windows_session.py","slack_alerts.py","slack_settings.py","administration.py","credentials.py"],cwd=ROOT,check=True)
+    from core import DATA
+    if (DATA / "pc-service.enabled").exists():
+        (DATA / "pc-reload.request").touch()
     print("Mise à jour terminée.",flush=True)
 def main():
     parser=argparse.ArgumentParser()

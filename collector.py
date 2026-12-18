@@ -1,5 +1,5 @@
 """HTTPS collector with separate monitoring and administrative permissions."""
-import argparse, datetime, hmac, json, secrets, socket, ssl, threading
+import argparse, datetime, hmac, json, secrets, socket, ssl, threading, os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -128,7 +128,12 @@ def make_handler(collector):
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.wfile.write(raw)
+            finally:
+                if status == 202 and getattr(self.server, "supervised", False):
+                    # Only an authenticated restart/update can reach this branch.
+                    self.server.shutdown()
 
         do_GET = do_POST = do_PUT = handle_request
 
@@ -145,11 +150,19 @@ def serve():
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(CERT, KEY)
-    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+    server.supervised = os.environ.get("HERMES_MONITOR_WORKER") == "VM"
     if sealed != cfg:
         write(CONFIG, sealed)
     threading.Thread(target=collector.poll, daemon=True).start()
-    server.serve_forever()
+    with server:
+        if server.supervised:
+            from version import VERSION
+            write(DATA / "vm-status.json", {"version": VERSION, "pid": os.getpid()})
+        server.serve_forever()
+    if server.supervised:
+        from remote_update import run
+        return run(supervised=True)
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()

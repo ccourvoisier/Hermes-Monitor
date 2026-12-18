@@ -1,4 +1,7 @@
 $ErrorActionPreference = 'Stop'
+if (Get-Service -Name 'HermesMonitorCollector' -ErrorAction SilentlyContinue) {
+    throw 'Service mode is installed. Remove the VM service before changing the legacy task.'
+}
 $root = $PSScriptRoot
 $exe = Join-Path $root 'HermesCollector.exe'
 $daemon = Join-Path $root 'HermesCollectorService.exe'
