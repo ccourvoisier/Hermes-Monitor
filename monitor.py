@@ -6,10 +6,12 @@ from PySide6.QtCore import Qt, QTimer, QPoint
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QIcon, QFont
 from PySide6.QtWidgets import (QApplication,QWidget,QFrame,QLabel,QPushButton,QHBoxLayout,QVBoxLayout,
     QScrollArea,QDialog,QFormLayout,QSpinBox,QDoubleSpinBox,QCheckBox,QLineEdit,QListWidget,
-    QInputDialog,QMessageBox,QSystemTrayIcon,QMenu,QDialogButtonBox)
+    QTabWidget,QInputDialog,QMessageBox,QSystemTrayIcon,QMenu,QDialogButtonBox)
 from core import DATA, HOME, read, write, snapshot, remote, remote_update, TokenRejected
 from credentials import AdminTokens, PREFIX, protect_config, reveal
 from admin_dialog import AdminDialog
+from slack_alerts import SlackAlerts
+from slack_settings import SlackSettings
 from updater import check_update as git_check
 from version import VERSION
 from viewmodel import LABELS,COLORS,rows,counts,health_state,local_date,console_checks,with_console_counts
@@ -28,7 +30,12 @@ QPushButton { background:transparent; color:#b7c3d3; border:1px solid transparen
 QPushButton:hover { background:#303b4b; color:white; }
 QPushButton:checked { background:#344356; border:1px solid #8198b5; }
 QPushButton#mini { padding:0; border:0; font-weight:600; }
-QDialog,QMenu { background:#171d26; }
+QDialog,QMenu,QWidget#settingsPage { background:#171d26; }
+QTabWidget::pane {border:1px solid #435063;}
+QTabBar::tab {background:#202834; padding:7px 14px;}
+QTabBar::tab:selected {background:#305e86;color:white;}
+QPushButton:disabled {color:#8393a8;}
+QPushButton#testSlack {background:#305e86;color:white;}
 QLineEdit,QSpinBox,QDoubleSpinBox,QListWidget { background:#202834; border:1px solid #435063; padding:4px; }
 QScrollArea { background:transparent; border:none; }
 QScrollBar:vertical { background:#171d26; width:7px; }
@@ -74,6 +81,8 @@ class Monitor(QWidget):
         super().__init__()
         saved=read(CONFIG,{}) or {}
         self.cfg={**DEFAULT,**saved}
+        self.slack=SlackAlerts(DATA/"slack-delivery.json")
+        self.slack.configure(self.cfg.get("slack",{}))
         self.admin_tokens=AdminTokens(DATA/"admin-tokens")
         if self.cfg["mode"] in ("mini","compact","detail"):
             self.cfg["mode"]={"mini":"hyper","compact":"normal","detail":"panel"}[self.cfg["mode"]]
@@ -238,6 +247,9 @@ class Monitor(QWidget):
         for k,name in LABELS.items():
             b=button(f"{nums[k]}  {name if k!='idle' else 'N/S'}",lambda k=k:self.select(k));b.setToolTip(name+" — agents et anomalies console");b.setCheckable(True);b.setChecked(self.filter==k);b.setStyleSheet("color:"+COLORS[k]);filters.addWidget(b)
         l.addLayout(filters)
+        if self.slack.error:
+            warning=label("Slack · "+self.slack.error,color=COLORS["warning"])
+            warning.setWordWrap(True);l.addWidget(warning)
         if self.update:l.addWidget(button("Nouvelle version "+self.update[0]+" — Mettre à jour",self.open_update))
         l.addWidget(label(f"INFRASTRUCTURE · {connected}/{expected} hôtes connectés",True))
         for h,r in self.records.items():
@@ -419,6 +431,7 @@ class Monitor(QWidget):
     def notify(self,title,msg):
         if self.cfg["notifications"] and self.tray.supportsMessages():self.tray.showMessage(title,msg,QSystemTrayIcon.MessageIcon.Information,5000)
     def alerts(self):
+        self.slack.observe(self.records,self.cfg)
         current={}
         checks=console_checks(self.records,self.cfg)
         for h,check in checks.items():
@@ -446,6 +459,10 @@ class Monitor(QWidget):
             if h in self.records and "data" in self.records[h]:self.notify("Hermes Monitor",k+" — alerte levée")
         self.previous=current
     def tick(self):
+        prior=self.slack.error
+        if self.slack.finish() and self.slack.error!=prior:
+            if self.slack.error:self.notify("Hermes Monitor · Slack",self.slack.error)
+            if not self.dialog_open:self.render()
         while True:
             try:kind,val=self.q.get_nowait()
             except queue.Empty:break
@@ -569,7 +586,17 @@ class Monitor(QWidget):
         self.dialog_open=True;self.collapse_timer.stop();self.hover_timer.stop()
         dlg=QDialog(self);dlg.setWindowTitle("Paramètres Hermes Monitor");dlg.setMinimumWidth(460)
         dlg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint,bool(self.cfg["always_on_top"]))
-        layout=QVBoxLayout(dlg);form=QFormLayout();layout.addLayout(form);widgets={}
+        outer=QVBoxLayout(dlg)
+        tabs=QTabWidget();outer.addWidget(tabs)
+        general=QWidget()
+        slack=SlackSettings(self.cfg.get("slack",{}),self.slack.error)
+        for page,title in ((general,"Général"),(slack,"Notifications Slack")):
+            page.setObjectName("settingsPage")
+            scroll=QScrollArea();scroll.setWidgetResizable(True);scroll.setWidget(page)
+            tabs.addTab(scroll,title)
+        dlg.resize(560,min(720,self.screen().availableGeometry().height()-60))
+        layout=QVBoxLayout(general);form=QFormLayout();layout.addLayout(form);widgets={}
+        layout.setSpacing(4);form.setVerticalSpacing(4)
         for k,t,lo,hi in (("mini_width","Largeur hyperréduite",110,1200),("mini_height","Hauteur hyperréduite",20,80),("mini_font","Taille police",8,22),("interval","Fréquence (secondes)",10,600),("proxy_port","Port HTTP /health (0 = désactivé)",0,65535)):
             w=QSpinBox();w.setRange(lo,hi);w.setValue(int(self.cfg[k]));form.addRow(t,w);widgets[k]=w
         w=QDoubleSpinBox();w.setRange(.4,1);w.setSingleStep(.05);w.setValue(float(self.cfg["opacity"]));form.addRow("Opacité",w);widgets["opacity"]=w
@@ -577,7 +604,12 @@ class Monitor(QWidget):
         for k,t in (("local","Surveiller ce PC"),("require_local_console","LOCAL : exiger une console active et déverrouillée"),("local_console_notify","LOCAL : notifier les changements de console"),("auto_dock","Ancrage fixe en haut (déplacement horizontal libre)"),("always_on_top","Toujours au premier plan"),("notifications","Notifications Windows"),("hover","Déployer au survol"),("collapse","Réduction automatique")):
             w=QCheckBox(t);w.setChecked(self.cfg[k]);form.addRow(w);widgets[k]=w
         hosts=[dict(h) for h in self.cfg["hosts"]];lb=QListWidget();layout.addWidget(label("Collecteurs distants (HTTPS)",True));layout.addWidget(lb)
+        lb.setMaximumHeight(78)
+        def sync_machines():
+            slack.sync_hosts((["LOCAL"] if widgets["local"].isChecked() else [])+[h["name"] for h in hosts])
+        widgets["local"].toggled.connect(sync_machines)
         def draw():
+            sync_machines()
             lb.clear()
             for h in hosts:lb.addItem(h["name"]+" — "+h["url"]+(" · console requise" if h.get("require_console") else ""))
         def add():
@@ -627,23 +659,46 @@ class Monitor(QWidget):
         check=button("Vérifier les mises à jour",lambda:self.check_update(True));update_row.addWidget(check)
         install_requested=False
         def request_install():
-            nonlocal install_requested
-            install_requested=True;dlg.accept()
+            save_dialog(True)
         install=button("Mettre à jour et redémarrer",request_install);update_row.addWidget(install)
         layout.addLayout(update_row)
         self.settings_update_widgets=(status,check,install);self.sync_update_widgets()
-        bb=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel);bb.accepted.connect(dlg.accept);bb.rejected.connect(dlg.reject);layout.addWidget(bb)
+        def save_dialog(install_after=False):
+            nonlocal install_requested
+            try:
+                options=slack.settings()
+            except ValueError as exc:
+                tabs.setCurrentIndex(1)
+                slack.status.setText(str(exc))
+                return
+            # Validate and persist all fields before enabling outbound delivery.
+            updated=dict(self.cfg, slack=options, position=f"{self.x():+d}{self.y():+d}")
+            for k,w in widgets.items():
+                updated[k]=w.isChecked() if isinstance(w,QCheckBox) else w.text() if isinstance(w,QLineEdit) else w.value()
+            try:
+                updated["hosts"]=[protect_config(host) for host in hosts]
+                write(CONFIG,updated)
+            except (OSError,ValueError):
+                self.message("Paramètres","Enregistrement impossible. Vérifie le profil Windows.",QMessageBox.Icon.Warning,dlg)
+                return
+            for old in self.cfg["hosts"]:
+                if not any(self.admin_tokens.key(old)==self.admin_tokens.key(h) for h in hosts):
+                    self.forget_admin(old,dlg)
+            self.cfg=updated
+            self.slack.configure(options)
+            install_requested=install_after
+            dlg.accept()
+        bb=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel)
+        bb.button(QDialogButtonBox.StandardButton.Save).setText("Enregistrer")
+        bb.button(QDialogButtonBox.StandardButton.Cancel).setText("Annuler")
+        bb.accepted.connect(save_dialog);bb.rejected.connect(dlg.reject);outer.addWidget(bb)
         accepted=self.exec_foreground(dlg)==QDialog.DialogCode.Accepted
+        slack.timer.stop();slack.edit.clear();dlg.deleteLater()
         self.settings_update_widgets=None;self.dialog_open=False
         # A manually requested result must not create a surprise modal after closing settings.
         self.update_manual=False
         if accepted:
-            for k,w in widgets.items():
-                self.cfg[k]=w.isChecked() if isinstance(w,QCheckBox) else w.text() if isinstance(w,QLineEdit) else w.value()
-            for old in self.cfg["hosts"]:
-                if not any(self.admin_tokens.key(old)==self.admin_tokens.key(h) for h in hosts):
-                    self.forget_admin(old)
-            self.cfg["hosts"]=hosts;self.save();self.set_flags();self.show();self.refresh();self.render();self.dock_top()
+            self.set_flags();self.show();self.refresh();self.render();self.dock_top()
         else:self.render()
         if install_requested and accepted:
             QTimer.singleShot(0,self.open_update)

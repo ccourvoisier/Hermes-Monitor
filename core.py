@@ -186,7 +186,7 @@ def snapshot(root=HOME, proxy_port=0, *, check_gateway=True, check_cron=True,
         sessions=len(psutil.users()) if check_session else None
     except (OSError,psutil.Error): sessions=None
     return dict(schema=1,version=VERSION,host=socket.gethostname(),checked_at=now(),
-                hermes_found=bool(dirs),agents=agents,proxy=health(proxy_port) if proxy_port else "disabled",
+                hermes_found=bool(dirs),agents=agents,cron_enabled=check_cron,proxy=health(proxy_port) if proxy_port else "disabled",
                 cpu=psutil.cpu_percent(interval=0.1),ram=psutil.virtual_memory().percent,sessions=sessions,console_session=console_status() if check_session else {"state":"disabled"})
 
 

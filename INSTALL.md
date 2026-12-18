@@ -45,7 +45,7 @@ Si le script échoue, lire l'erreur et corriger avant de relancer. Le PC n'exéc
 ## Désinstallation
 Quitter le widget via l'icône de notification. Sur la VM, arrêter puis supprimer la tâche HermesMonitorCollector. Supprimer le raccourci de démarrage automatique puis le dossier Git. Les paramètres restent conservés dans %LOCALAPPDATA%\HermesMonitor.
 
-## Interface v0.5.4 (PySide6)
+## Interface v0.5.5 (PySide6)
 Trois modes : hyperréduit (150 × 24 px par défaut, quatre compteurs colorés), bandeau texte et panneau permanent avec cartes filtrables. Les zéros sont grisés ; le point indique l'état des hôtes/collecte. Une activité non observable et les agents d'un hôte hors ligne sont classés Attention. Les dernières données sont conservées en mémoire pendant la session du widget, signalées obsolètes. Les paramètres graphiques sont configurables. Survol optionnel, clic pour filtrer, retour automatique optionnel. L'historique persistant et la détection de durée d'exécution ne sont pas inclus dans cette version.
 
 ## Diagnostic de démarrage
@@ -106,3 +106,21 @@ Depuis la 0.5.4.1, seul le widget du PC doit être mis à jour pour bénéficier
 - Pour réutiliser le token après redémarrage, cocher **Mémoriser sur ce PC** lors de la saisie. Seule la copie chiffrée avec DPAPI est enregistrée dans `%LOCALAPPDATA%\HermesMonitor\admin-tokens`. L’accès dépend du compte Windows, du nom du collecteur, de son URL et de son empreinte TLS. Toute personne utilisant ta session Windows ouverte peut alors administrer ce collecteur. Chaque mise à jour demande encore confirmation.
 - Pour supprimer cet accès immédiatement, dans **Paramètres**, sélectionner le collecteur et cliquer sur **Oublier le token admin**. La supervision reste active. La prochaine opération redemandera le token. Supprimer le collecteur des paramètres puis enregistrer efface également cet accès.
 - Seul un refus d’authentification HTTP 401 du collecteur invalide automatiquement le token. Une panne réseau ou une erreur TLS ne l’efface pas. Une mise à jour refusée doit être relancée manuellement. Oublier le token sur le PC ne le révoque pas sur la VM.
+
+## Notifications Slack
+
+Cette fonction est facultative. Mettre à jour le widget du PC en 0.5.5 suffit pour un collecteur 0.5.4. Le PC envoie les alertes sur HTTPS vers `hooks.slack.com`. Le collecteur ne reçoit jamais le webhook. Le réglage « Alertes de la plateforme Slack » du collecteur surveille l’intégration Hermes et reste indépendant de cet envoi.
+
+1. Créer ou choisir un canal de supervision autorisé par l’entreprise. Dans [Slack Apps](https://api.slack.com/apps), créer ou sélectionner une application. Activer **Incoming Webhooks**, cliquer sur **Add New Webhook to Workspace**, choisir le canal puis autoriser. Une validation de l’espace de travail peut être nécessaire. [Documentation officielle](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/).
+2. Copier l’URL du webhook directement dans le champ masqué sous **Paramètres → Notifications Slack**. C’est un secret, à ne pas envoyer dans une conversation ni inclure dans une capture. Seules les URL Slack standard sont acceptées.
+3. **Envoyer un test** publie immédiatement un message de test même si les alertes automatiques sont désactivées. Un succès indique que Slack a accepté le message. Vérifier la notification sur le téléphone. Si nécessaire, activer les notifications de tous les messages pour le canal, vérifier le délai mobile, les autorisations iOS et les horaires de notification. [Aide Slack](https://slack.com/intl/fr-fr/help/articles/201355156).
+4. Cocher **Envoyer les alertes sur Slack depuis ce PC**, choisir les machines et les événements, puis **Enregistrer**. Pour surveiller la console, activer l’exigence de console de la VM dans **Général → Console Windows** ou **Administrer**. Le contrôle du proxy doit aussi être actif sur la machine concernée. Les notifications Windows peuvent rester désactivées.
+5. Pour suspendre les alertes, décocher l’envoi et enregistrer. Pour supprimer l’URL du PC, utiliser **Effacer** puis **Enregistrer**. La révocation du webhook se fait dans Slack.
+
+### Fonctionnement et limites des alertes
+
+- Le délai par défaut est de 60 secondes à compter du premier constat. La confirmation a lieu lors de la première collecte qui constate encore le problème après le délai. Choisir 0 pour envoyer dès le premier constat. La dégradation du Gateway est décochée par défaut.
+- Les messages regroupent les changements par machine et catégorie. Ils indiquent le nom défini dans le widget et le type de problème, sans noms de profils ou de tâches, journaux, chemins, adresses de connexion ni identifiants. Utiliser des noms de machines non confidentiels.
+- Une alerte acceptée par Slack reste mémorisée jusqu’au rétablissement observé. Les autres contrôles d’une VM hors ligne ne sont pas déclarés rétablis. La notification de résolution est facultative. Un problème de même catégorie sur plusieurs profils est regroupé en une seule alerte.
+- L’URL est chiffrée avec DPAPI dans les paramètres du compte Windows. Le fichier local `slack-delivery.json` conserve des empreintes pour limiter les doublons après relance. Désactiver les envois ou remplacer l’URL réinitialise ce suivi.
+- En cas d’échec, le panneau permanent affiche une erreur. Les envois sont retentés aux collectes suivantes après temporisation si la situation persiste. Un incident entièrement survenu pendant une coupure Internet peut passer inaperçu. Une réponse réseau perdue après livraison peut entraîner un doublon. Le widget n’est pas une surveillance externe du PC lui-même.

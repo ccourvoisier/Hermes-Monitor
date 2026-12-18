@@ -1,4 +1,4 @@
-# Hermes Monitor v0.5.4.1
+# Hermes Monitor v0.5.5
 
 Widget Windows de supervision Hermes, local et distant, en Python. Aucun installateur EXE, aucune inférence IA.
 
@@ -19,7 +19,13 @@ launch.bat
 
 [Documentation complète](INSTALL.md). Les anciennes releases EXE éventuelles sont historiques et ne sont plus le canal de mise à jour.
 
-## Interface v0.5.4 (PySide6)
+## Notifications Slack en 0.5.5
+
+Depuis le widget Windows, ouvrir **Paramètres → Notifications Slack**. Un webhook entrant suffit pour envoyer les alertes du PC et des collecteurs sélectionnés dans un canal. Les envois sont désactivés par défaut. Le collecteur 0.5.4 reste compatible et la plateforme Slack du Gateway Hermes peut rester désactivée.
+
+Le widget doit rester ouvert et connecté. Il peut signaler une VM inaccessible, mais pas sa propre extinction. [Configurer le canal et tester les alertes sur le téléphone](INSTALL.md#notifications-slack).
+
+## Interface v0.5.5 (PySide6)
 Trois modes : hyperréduit (150 × 24 px par défaut, quatre compteurs colorés), bandeau texte et panneau permanent avec cartes filtrables. Les zéros sont grisés ; le point indique l'état des hôtes/collecte. Une activité non observable et les agents d'un hôte hors ligne sont classés Attention. Les dernières données sont conservées en mémoire pendant la session du widget, signalées obsolètes. Les paramètres graphiques sont configurables. Survol optionnel, clic pour filtrer, retour automatique optionnel. L'historique persistant et la détection de durée d'exécution ne sont pas inclus dans cette version.
 
 ## Diagnostic de démarrage
