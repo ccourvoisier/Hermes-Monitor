@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QHBox
                                QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
                                QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
+from connectivity import summary
 from core import remote_admin, TokenRejected
 from viewmodel import CONSOLE_STATES, local_date
 
@@ -16,6 +17,8 @@ CHECKS = {
     "check_slack": "Alertes de la plateforme Slack",
     "check_cron": "Tâches planifiées Hermes (cron)",
     "check_proxy": "Proxy COSMA",
+    "check_internet": "Accès Internet (TCP 443 vers 1.1.1.1 ou 1.0.0.1)",
+    "check_dns": "Résolution DNS (github.com ou slack.com)",
     "check_session": "Session Windows",
     "require_console": "Exiger une console active, déverrouillée et du bon compte",
 }
@@ -70,7 +73,7 @@ class AdminDialog(QDialog):
         self.results = queue.Queue()
         self.data = {}
         self.setWindowTitle("Administration du collecteur — " + host["name"])
-        self.resize(550, 495)
+        self.resize(550, 560)
         self.setStyleSheet("""
             QCheckBox::indicator:checked {background:#48a889;border:2px solid #b1f1dc;border-radius:3px;}
             QCheckBox::indicator:unchecked {background:#202834;border:1px solid #8290a8;border-radius:3px;}
@@ -167,7 +170,7 @@ class AdminDialog(QDialog):
             self.checks["require_console"].setChecked(False)
 
     def save(self):
-        settings = {key: box.isChecked() for key, box in self.checks.items()}
+        settings = {key: box.isChecked() for key, box in self.checks.items() if key in self.data["settings"]}
         settings.update(home=self.home.text().strip(), interval=self.interval.value(),
                         log_level=self.level.currentText())
         self.request("config", {"settings": settings, "revision": self.data["revision"]})
@@ -225,18 +228,24 @@ class AdminDialog(QDialog):
             self.home.setText(s["home"])
             self.interval.setValue(s["interval"])
             for key, box in self.checks.items():
-                box.setChecked(s[key])
+                box.setVisible(key in s)
+                box.setChecked(s.get(key,False))
             self.session_changed(s["check_session"])
             self.checks["check_slack"].setEnabled(s["check_gateway"])
             self.level.setCurrentText(s["log_level"])
         self.checks["check_proxy"].setText(f'Proxy COSMA sur le port local {result["proxy_port"]}')
-        self.policy.setText("Ce PC exige aussi la console dans Paramètres → Console Windows."
-                            if self.host.get("require_console") else "")
+        notes = []
+        if "check_dns" not in s:
+            notes.append("Contrôles réseau disponibles avec le collecteur 0.5.6.")
+        if self.host.get("require_console"):
+            notes.append("Ce PC exige aussi la console dans Paramètres → Console Windows.")
+        self.policy.setText(" ".join(notes))
         self.restore.setEnabled(result["can_restore"])
         session = CONSOLE_STATES.get(result["session"], CONSOLE_STATES["unknown"])[1]
         proxy = {"ok":"opérationnel", "disabled":"désactivé", "error":"erreur", "unreachable":"inaccessible"}.get(result["proxy"], "inconnu")
         self.details.setText(f'Dernier contrôle le {local_date(result["checked_at"])}  ·  {result["profiles"]} profil(s)\n'
                              f'{session}\nProxy HTTP  ·  {proxy}     En service depuis {result["uptime"]} s'
+                             + ("\n" + summary(result) if summary(result) else "")
                              + ("" if result["log_ok"] else "\nÉcriture du journal impossible."))
         self.events.setPlainText("\n".join(
             f'{local_date(e["at"])}  {e["level"]}  {EVENTS.get(e["action"], "Opération")}  {e["peer"]}  ({e["status"]})'

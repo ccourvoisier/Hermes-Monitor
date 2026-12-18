@@ -10,7 +10,10 @@ from PySide6.QtWidgets import (QApplication,QWidget,QFrame,QLabel,QPushButton,QH
 from core import DATA, HOME, read, write, snapshot, remote, remote_update, TokenRejected
 from credentials import AdminTokens, PREFIX, protect_config, reveal
 from admin_dialog import AdminDialog
-from slack_alerts import SlackAlerts
+from slack_alerts import SlackAlerts, observations, EVENTS
+from incidents import IncidentStore
+from incident_dialog import IncidentDialog
+import connectivity
 from slack_settings import SlackSettings
 from updater import check_update as git_check
 from version import VERSION
@@ -20,7 +23,7 @@ from docking import Rect, top_position, horizontal_fraction
 CONFIG=DATA/"settings.json"
 DEFAULT=dict(mode="hyper",position="+40+40",mini_width=150,mini_height=24,mini_font=11,opacity=1.0,
              always_on_top=True,interval=30,local=True,home=str(HOME),proxy_port=0,hosts=[],notifications=True,
-             hover=True,collapse=True,auto_dock=True,dock_fraction=.75,dock_screen="",require_local_console=False,local_console_notify=True)
+             check_internet=False,check_dns=False,hover=True,collapse=True,auto_dock=True,dock_fraction=.75,dock_screen="",require_local_console=False,local_console_notify=True)
 STYLE="""
 QWidget { font-family: Segoe UI; font-size: 12px; color: #e8edf4; }
 QFrame#surface { background:#171d26; border:1px solid #38414e; border-radius:12px; }
@@ -43,7 +46,11 @@ QScrollBar::handle:vertical { background:#526174; border-radius:3px; min-height:
 """
 def fetch_all(cfg):
     calls={}
-    if cfg["local"]: calls["LOCAL"]=lambda:snapshot(Path(cfg["home"]),cfg["proxy_port"])
+    def local_snapshot():
+        result=snapshot(Path(cfg["home"]),cfg["proxy_port"])
+        result.update(connectivity.probe(cfg.get("check_internet"),cfg.get("check_dns")))
+        return result
+    if cfg["local"]: calls["LOCAL"]=local_snapshot
     for h in cfg["hosts"]:
         calls[h["name"]]=lambda h=h:remote(h["url"],reveal(h["token"]),h["pin"])
     result={}
@@ -81,7 +88,8 @@ class Monitor(QWidget):
         super().__init__()
         saved=read(CONFIG,{}) or {}
         self.cfg={**DEFAULT,**saved}
-        self.slack=SlackAlerts(DATA/"slack-delivery.json")
+        self.journal=IncidentStore(DATA/"incidents.sqlite3")
+        self.slack=SlackAlerts(DATA/"slack-delivery.json", self.journal)
         self.slack.configure(self.cfg.get("slack",{}))
         self.admin_tokens=AdminTokens(DATA/"admin-tokens")
         if self.cfg["mode"] in ("mini","compact","detail"):
@@ -105,6 +113,7 @@ class Monitor(QWidget):
         for k,t in (("hyper","Hyperréduit"),("normal","Bandeau texte"),("panel","Panneau permanent")):
             menu.addAction(t,lambda k=k:self.set_mode(k))
         menu.addSeparator();menu.addAction("Ancrer en haut automatiquement",self.enable_dock);menu.addAction("Actualiser",self.refresh);menu.addAction("Paramètres",self.settings)
+        menu.addAction("Incidents et maintenance",self.open_incidents)
         menu.addAction("Mise à jour",lambda:self.check_update(True));menu.addAction("Quitter",self.quit_app)
         self.tray.setContextMenu(menu);self.tray.activated.connect(lambda reason:self.toggle_visibility() if reason==QSystemTrayIcon.ActivationReason.Trigger else None);self.tray.show()
         self.hover_timer=QTimer(self);self.hover_timer.setSingleShot(True);self.hover_timer.timeout.connect(self.hover_expand)
@@ -155,7 +164,10 @@ class Monitor(QWidget):
         if self.isVisible():self.save();self.hide()
         else:self.show();self.dock_top();self.raise_()
     def closeEvent(self,event):
-        if self.exiting:event.accept()
+        if self.exiting:
+            self.timer.stop()
+            self.journal.db.close()
+            event.accept()
         else:self.save();self.hide();event.ignore()
     def quit_app(self):
         self.save();self.exiting=True;self.tray.hide();QApplication.quit()
@@ -240,6 +252,10 @@ class Monitor(QWidget):
             if self.size()!=old_size and self.isVisible():self.dock_top()
             return
         header=QHBoxLayout();header.addWidget(label("HERMES MONITOR  v"+VERSION,color="#a9d8c6"));header.addStretch()
+        count=len(self.journal.active)
+        ib=button(f"Incidents ({count})" if count else "Incidents",self.open_incidents,"Historique, disponibilité et maintenance")
+        if count:ib.setStyleSheet("color:"+COLORS["warning"])
+        header.addWidget(ib)
         for text,fn,tip in (("↻",self.refresh,"Actualiser"),("⚙",self.settings,"Paramètres"),("⌃",lambda:self.set_mode("normal"),"Bandeau"),("−",lambda:self.set_mode("hyper"),"Hyperréduit")):
             header.addWidget(button(text,fn,tip))
         l.addLayout(header)
@@ -262,6 +278,12 @@ class Monitor(QWidget):
             b=button(line,lambda h=h:self.host_select(h));b.setCheckable(True);b.setChecked(self.host_filter==h);b.setStyleSheet("color:"+COLORS["error" if stale else "ok"])
             if stale:b.setToolTip(r["error"])
             l.addWidget(b)
+            network=connectivity.summary(d) if not stale else ""
+            paused=self.journal.muted(h)
+            if paused or network:
+                failed=any(d.get(k)=="error" for k in ("internet","dns"))
+                note=("Maintenance  ·  " if paused else "")+network
+                l.addWidget(label(note.rstrip(" ·"),color=COLORS["warning" if paused or failed else "ok"]))
             check=checks.get(h)
             if check:
                 text=check["text"]
@@ -299,7 +321,7 @@ class Monitor(QWidget):
             head.addWidget(button("Tous",self.clear_filters))
         l.addLayout(head)
         scroll=QScrollArea();scroll.setWidgetResizable(True);self.agent_scroll=scroll
-        body=QWidget();bl=QVBoxLayout(body);bl.setContentsMargins(0,0,0,0);bl.setSpacing(5)
+        body=QWidget();body.setObjectName("settingsPage");bl=QVBoxLayout(body);bl.setContentsMargins(0,0,0,0);bl.setSpacing(5)
         shown=[r for r in items if (self.filter=="all" or r["level"]==self.filter) and (self.host_filter=="all" or r["host"]==self.host_filter)]
         for r in shown:
             a=r["agent"];key=(r["host"],a["name"]);color=COLORS[r["level"]]
@@ -430,34 +452,41 @@ class Monitor(QWidget):
     def refresh(self):self.next_poll=0
     def notify(self,title,msg):
         if self.cfg["notifications"] and self.tray.supportsMessages():self.tray.showMessage(title,msg,QSystemTrayIcon.MessageIcon.Information,5000)
+    def open_incidents(self):
+        if self.dialog_open:return
+        hosts=(["LOCAL"] if self.cfg["local"] else [])+[h["name"] for h in self.cfg["hosts"]]
+        dlg=IncidentDialog(self,self.journal,hosts)
+        try:self.exec_foreground(dlg)
+        finally:
+            dlg.timer.stop()
+            dlg.deleteLater()
+            self.refresh()
+            self.render()
     def alerts(self):
+        self.journal.observe(self.records,self.cfg)
         self.slack.observe(self.records,self.cfg)
-        current={}
         checks=console_checks(self.records,self.cfg)
-        for h,check in checks.items():
-            previous=self.console_seen.get(h)
+        for host,check in checks.items():
+            previous=self.console_seen.get(host)
             if not previous or previous[0]!=check["state"]:
-                self.console_seen[h]=(check["state"],time.strftime("%d/%m %H:%M:%S"))
-                if check["notify"]:
-                    if check["level"]!="ok" and check["state"]!="offline":
-                        self.notify("Hermes Monitor",h+" — "+check["text"])
-                    elif check["level"]=="ok" and previous and previous[0]!="ready":
-                        self.notify("Hermes Monitor",h+" — Console de nouveau opérationnelle")
+                self.console_seen[host]=(check["state"],time.strftime("%d/%m %H:%M:%S"))
         self.console_seen={h:v for h,v in self.console_seen.items() if h in checks}
-        for h,r in self.records.items():
-            if "error" in r:current[h]="Hôte inaccessible";continue
-            d=r["data"]
-            if d.get("proxy") in ("error","unreachable"):current[h+"/HTTP"]="Service HTTP local inaccessible"
-            for entry in rows({h:r},{}):
-                a=entry["agent"];display=entry["level"]
-                if display=="error":current[h+"/"+a["name"]]="Erreur gateway ou cron"
-                elif display=="warning" and a.get("gateway")=="degraded":current[h+"/"+a["name"]]="Gateway opérationnel mais dégradé"
-        for k,v in current.items():
-            if self.previous.get(k)!=v:self.notify("Hermes Monitor",k+" — "+v)
-        for k in self.previous.keys()-current.keys():
-            h=k.split("/")[0]
-            if h in self.records and "data" in self.records[h]:self.notify("Hermes Monitor",k+" — alerte levée")
-        self.previous=current
+        # Retain problems during inconclusive readings. Only a positive observation resolves one.
+        for host,event,problem,detail in observations(self.records,self.cfg):
+            pair=(host,event)
+            if event=="console" and not checks[host]["notify"]:continue
+            if self.journal.muted(host):
+                if not problem:self.previous.pop(pair,None)
+                continue
+            if problem:
+                text=detail or EVENTS[event][0]
+                if self.previous.get(pair)!=text and pair not in self.journal.acked:
+                    self.notify("Hermes Monitor",host+" — "+text)
+                self.previous[pair]=text
+            elif self.previous.pop(pair,None):
+                text="Collecte locale rétablie" if pair==("LOCAL","offline") else EVENTS[event][1]
+                self.notify("Hermes Monitor",host+" — "+text)
+        self.previous={pair:v for pair,v in self.previous.items() if pair in self.journal.active}
     def tick(self):
         prior=self.slack.error
         if self.slack.finish() and self.slack.error!=prior:
@@ -473,6 +502,8 @@ class Monitor(QWidget):
                 self.cache={h:d for h,d in self.cache.items() if h in val}
                 self.alerts()
                 if not self.dialog_open:self.render()
+            elif kind=="slack_test":
+                self.journal.delivered([("LOCAL","test","Test")],val)
             elif kind=="collector_update":
                 host,msg,token,persist=val
                 name=host["name"]
@@ -589,7 +620,7 @@ class Monitor(QWidget):
         outer=QVBoxLayout(dlg)
         tabs=QTabWidget();outer.addWidget(tabs)
         general=QWidget()
-        slack=SlackSettings(self.cfg.get("slack",{}),self.slack.error)
+        slack=SlackSettings(self.cfg.get("slack",{}),self.slack.error,self.q)
         for page,title in ((general,"Général"),(slack,"Notifications Slack")):
             page.setObjectName("settingsPage")
             scroll=QScrollArea();scroll.setWidgetResizable(True);scroll.setWidget(page)
@@ -601,7 +632,7 @@ class Monitor(QWidget):
             w=QSpinBox();w.setRange(lo,hi);w.setValue(int(self.cfg[k]));form.addRow(t,w);widgets[k]=w
         w=QDoubleSpinBox();w.setRange(.4,1);w.setSingleStep(.05);w.setValue(float(self.cfg["opacity"]));form.addRow("Opacité",w);widgets["opacity"]=w
         w=QLineEdit(self.cfg["home"]);form.addRow("Répertoire Hermes local",w);widgets["home"]=w
-        for k,t in (("local","Surveiller ce PC"),("require_local_console","LOCAL : exiger une console active et déverrouillée"),("local_console_notify","LOCAL : notifier les changements de console"),("auto_dock","Ancrage fixe en haut (déplacement horizontal libre)"),("always_on_top","Toujours au premier plan"),("notifications","Notifications Windows"),("hover","Déployer au survol"),("collapse","Réduction automatique")):
+        for k,t in (("local","Surveiller ce PC"),("check_internet","LOCAL : Internet (TCP 443 vers 1.1.1.1 ou 1.0.0.1)"),("check_dns","LOCAL : DNS (github.com ou slack.com)"),("require_local_console","LOCAL : exiger une console active et déverrouillée"),("local_console_notify","LOCAL : notifier les changements de console"),("auto_dock","Ancrage fixe en haut (déplacement horizontal libre)"),("always_on_top","Toujours au premier plan"),("notifications","Notifications Windows"),("hover","Déployer au survol"),("collapse","Réduction automatique")):
             w=QCheckBox(t);w.setChecked(self.cfg[k]);form.addRow(w);widgets[k]=w
         hosts=[dict(h) for h in self.cfg["hosts"]];lb=QListWidget();layout.addWidget(label("Collecteurs distants (HTTPS)",True));layout.addWidget(lb)
         lb.setMaximumHeight(78)

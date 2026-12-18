@@ -27,6 +27,7 @@ def counts(items):
     return {k:sum(r["level"]==k for r in items) for k in LABELS}
 def health_state(records, expected):
     if any("error" in r for r in records.values()):return "error"
+    if any(r.get("data",{}).get(k)=="error" for r in records.values() for k in ("internet","dns")):return "error"
     if not expected or len(records)<expected:return "warning"
     if any(not r["data"].get("hermes_found") or r["data"].get("proxy") in ("error","unreachable") for r in records.values()):return "warning"
     return "ok"

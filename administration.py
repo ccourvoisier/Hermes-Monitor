@@ -7,13 +7,14 @@ import threading
 import time
 
 import psutil
+import connectivity
 
 from core import now, read, snapshot, write
 from remote_update import request_update, update_status
 from version import VERSION
 
 DEFAULTS = dict(interval=20, check_gateway=True, check_cron=True, check_session=True,
-                require_console=False, check_slack=True, log_level="INFO")
+                require_console=False, check_slack=True, check_internet=False, check_dns=False, log_level="INFO")
 LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 ACTIONS = ("diagnostics", "config", "restore", "refresh", "update", "restart")
 CAPABILITIES = ("diagnostics", "config", "restore", "refresh", "restart")
@@ -97,9 +98,11 @@ class Collector:
             self.log_ok = False
 
     def probe(self, settings):
-        return snapshot(Path(settings["home"]), self.port if settings["check_proxy"] else 0,
+        result = snapshot(Path(settings["home"]), self.port if settings["check_proxy"] else 0,
                         check_gateway=settings["check_gateway"], check_cron=settings["check_cron"],
                         check_slack=settings["check_slack"], check_session=settings["check_session"])
+        result.update(connectivity.probe(settings["check_internet"], settings["check_dns"]))
+        return result
 
     def poll(self):
         while True:
@@ -116,7 +119,8 @@ class Collector:
                 self.cache = value
                 if not value:
                     self.record("poll", "ERROR", status=503)
-                elif value.get("proxy") in ("error", "unreachable") or not value.get("hermes_found"):
+                elif (value.get("proxy") in ("error", "unreachable") or not value.get("hermes_found")
+                      or value.get("internet") == "error" or value.get("dns") == "error"):
                     self.record("poll", "WARNING")
                 else:
                     self.record("poll", "DEBUG")
@@ -139,6 +143,11 @@ class Collector:
         proposed = body.get("settings", self.stored.get("previous_settings"))
         if proposed is None:
             raise RequestError(409)
+        # Legacy widgets and 0.5.5 backups lack these two optional settings.
+        if isinstance(proposed, dict):
+            proposed = dict(proposed)
+            for field in ("check_dns", "check_internet"):
+                proposed.setdefault(field, False if action == "restore" else self.settings[field])
         validate(proposed, self.settings, restoring=action == "restore")
         # Probe before committing. A failed trial or atomic replace leaves the old file and cache intact.
         trial = self.probe(proposed)
@@ -160,6 +169,7 @@ class Collector:
         return dict(admin_schema=1, instance=self.instance, host=socket.gethostname(), version=VERSION, account=account,
                     revision=self.revision, settings=self.settings, proxy_port=self.port,
                     uptime=int(time.monotonic()-self.started), checked_at=self.cache.get("checked_at"),
+                    internet=self.cache.get("internet"), dns=self.cache.get("dns"),
                     proxy=self.cache.get("proxy"), session=self.cache.get("console_session", {}).get("state"),
                     profiles=len(self.cache.get("agents", [])), update=update_status()["state"],
                     can_restore=bool(self.stored.get("previous_settings")), log_ok=self.log_ok,

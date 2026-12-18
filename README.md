@@ -1,4 +1,4 @@
-# Hermes Monitor v0.5.5
+# Hermes Monitor v0.5.6
 
 Widget Windows de supervision Hermes, local et distant, en Python. Aucun installateur EXE, aucune inférence IA.
 
@@ -19,14 +19,20 @@ launch.bat
 
 [Documentation complète](INSTALL.md). Les anciennes releases EXE éventuelles sont historiques et ne sont plus le canal de mise à jour.
 
-## Notifications Slack en 0.5.5
+## Nouveautés de la 0.5.6
+
+Dans le panneau permanent, **Incidents** donne accès à l’historique, à la durée des incidents, aux acquittements, à la maintenance par machine, aux envois Slack et à la disponibilité mesurée sur 24 h et 7 jours. Les rappels Slack sont facultatifs.
+
+Le journal fonctionne avec les anciens collecteurs. Pour distinguer un échec DNS d’un problème de connectivité TCP, mettre à jour le collecteur puis activer les deux contrôles depuis le PC. [Procédure et interprétation des résultats](INSTALL.md#incidents-et-disponibilité-en-056).
+
+## Notifications Slack
 
 Depuis le widget Windows, ouvrir **Paramètres → Notifications Slack**. Un webhook entrant suffit pour envoyer les alertes du PC et des collecteurs sélectionnés dans un canal. Les envois sont désactivés par défaut. Le collecteur 0.5.4 reste compatible et la plateforme Slack du Gateway Hermes peut rester désactivée.
 
 Le widget doit rester ouvert et connecté. Il peut signaler une VM inaccessible, mais pas sa propre extinction. [Configurer le canal et tester les alertes sur le téléphone](INSTALL.md#notifications-slack).
 
-## Interface v0.5.5 (PySide6)
-Trois modes : hyperréduit (150 × 24 px par défaut, quatre compteurs colorés), bandeau texte et panneau permanent avec cartes filtrables. Les zéros sont grisés ; le point indique l'état des hôtes/collecte. Une activité non observable et les agents d'un hôte hors ligne sont classés Attention. Les dernières données sont conservées en mémoire pendant la session du widget, signalées obsolètes. Les paramètres graphiques sont configurables. Survol optionnel, clic pour filtrer, retour automatique optionnel. L'historique persistant et la détection de durée d'exécution ne sont pas inclus dans cette version.
+## Interface v0.5.6 (PySide6)
+Trois modes : hyperréduit (150 × 24 px par défaut, quatre compteurs colorés), bandeau texte et panneau permanent avec cartes filtrables. Les zéros sont grisés ; le point indique l'état des hôtes/collecte. Une activité non observable et les agents d'un hôte hors ligne sont classés Attention. Les dernières données sont conservées en mémoire pendant la session du widget, signalées obsolètes. Les paramètres graphiques sont configurables. Survol optionnel, clic pour filtrer, retour automatique optionnel. Le bouton **Incidents** ouvre le journal local. Le point de santé passe au rouge si un contrôle réseau échoue. Les compteurs restent dédiés aux agents et aux anomalies de console.
 
 ## Diagnostic de démarrage
 Si le widget ne s'affiche pas, exécuter `debug.bat` dans le dossier du dépôt. La console affiche les erreurs Python, contrairement à `launch.bat` qui lance pythonw.exe.

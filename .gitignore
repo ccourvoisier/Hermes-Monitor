@@ -8,3 +8,5 @@ build/
 *.key
 settings.json
 collector.json
+
+incidents.sqlite3*

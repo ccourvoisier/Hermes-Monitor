@@ -74,7 +74,7 @@ def run():
                 git("merge","--ff-only",target[1],timeout=60)
                 subprocess.run([sys.executable,"-m","pip","install","-r",str(ROOT/"requirements.txt")],
                     cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=900)
-                subprocess.run([sys.executable,"-m","compileall","-q","collector.py","core.py","remote_update.py","administration.py","credentials.py"],
+                subprocess.run([sys.executable,"-m","compileall","-q","collector.py","core.py","remote_update.py","administration.py","connectivity.py","credentials.py"],
                     cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=60)
             ok=True
     except Exception as e:

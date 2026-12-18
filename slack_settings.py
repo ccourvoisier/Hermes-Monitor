@@ -11,8 +11,9 @@ from slack_alerts import DEFAULT_EVENTS, EVENTS, HOOK, TEST_MESSAGE, post
 
 
 class SlackSettings(QWidget):
-    def __init__(self, opts, error=""):
+    def __init__(self, opts, error="", monitor_queue=None):
         super().__init__()
+        self.monitor_queue = monitor_queue
         self.options = opts
         self.saved = opts.get("hook", "")
         self.hosts = {}
@@ -67,6 +68,13 @@ class SlackSettings(QWidget):
         self.delay.setSpecialValueText("Immédiat")
         self.delay.setValue(opts.get("delay", 60))
         row.addWidget(self.delay)
+        row.addWidget(QLabel("Intervalle des rappels"))
+        self.reminder = QSpinBox()
+        self.reminder.setRange(0, 1440)
+        self.reminder.setSpecialValueText("Désactivé")
+        self.reminder.setSuffix(" min")
+        self.reminder.setValue(opts.get("reminder", 0))
+        row.addWidget(self.reminder)
         row.addStretch()
         layout.addLayout(row)
         self.recovery = QCheckBox("Signaler le retour à la normale")
@@ -130,7 +138,7 @@ class SlackSettings(QWidget):
         if enabled and not (hook and hosts and events):
             raise ValueError("Renseigne un webhook et sélectionne au moins une machine et un événement.")
         return dict(enabled=enabled, hook=hook, hosts=hosts, events=events,
-                    delay=self.delay.value(), recovery=self.recovery.isChecked())
+                    delay=self.delay.value(), reminder=self.reminder.value(), recovery=self.recovery.isChecked())
 
     def send_test(self):
         try:
@@ -145,8 +153,13 @@ class SlackSettings(QWidget):
         self.remove.setEnabled(False)
         self.status.setText("Test en cours…")
         self.timer.start(100)
-        results = self.results
-        threading.Thread(target=lambda: results.put(post(hook, TEST_MESSAGE)), daemon=True).start()
+        results, monitor_queue = self.results, self.monitor_queue
+        def worker():
+            outcome = post(hook, TEST_MESSAGE)
+            if monitor_queue is not None:
+                monitor_queue.put(("slack_test", not outcome[0]))
+            results.put(outcome)
+        threading.Thread(target=worker, daemon=True).start()
 
     def finish_test(self):
         try:

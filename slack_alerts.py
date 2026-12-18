@@ -17,6 +17,8 @@ EVENTS = {
     "gateway": ("Gateway arrêté ou en échec", "Gateway redémarré"),
     "proxy": ("Proxy HTTP indisponible", "Proxy HTTP opérationnel"),
     "cron": ("Tâche Hermes en échec ou en retard", "Aucune tâche active en échec ou en retard"),
+    "internet": ("Accès Internet TCP en échec", "Accès Internet TCP rétabli"),
+    "dns": ("Résolution DNS en échec", "Résolution DNS rétablie"),
     "degraded": ("Gateway dégradé", "Gateway opérationnel"),
 }
 DEFAULT_EVENTS = [k for k in EVENTS if k != "degraded"]
@@ -62,6 +64,9 @@ def observations(records, cfg):
         yield host, "offline", offline, "Collecte locale impossible" if host == "LOCAL" else ""
         if offline:
             continue
+        for event in ("internet", "dns"):
+            if data.get(event) in ("ok", "error"):
+                yield host, event, data[event] == "error", ""
         if host in checks:
             state = checks[host]["state"]
             if state not in ("unsupported", "disabled", "unknown"):
@@ -98,7 +103,9 @@ def message(host, event, problem, detail):
 
 class SlackAlerts:
     """Track only confirmed deliveries. Keep at most one automatic request in flight."""
-    def __init__(self, path):
+    def __init__(self, path, journal=None):
+        self.journal = journal
+        self.last_sent = {}
         self.path = path
         self.pending = {}
         self.sent = set()
@@ -110,7 +117,8 @@ class SlackAlerts:
 
     def persist(self):
         try:
-            write(self.path, {"destination": self.destination, "sent": sorted(self.sent)})
+            write(self.path, {"destination": self.destination, "sent": sorted(self.sent),
+                              "last_sent": {k: self.last_sent[k] for k in self.sent if k in self.last_sent}})
         except OSError:
             self.error = "Historique Slack non enregistré sur ce PC."
 
@@ -122,25 +130,33 @@ class SlackAlerts:
             self.destination = dest
             self.pending.clear()
             self.sent.clear()
+            self.last_sent.clear()
             self.error = ""
             self.retry_after = 0
             saved = read(self.path, {}) if dest else {}
             if isinstance(saved, dict) and saved.get("destination") == dest and isinstance(saved.get("sent"), list):
                 self.sent.update(k for k in saved["sent"] if isinstance(k, str))
+                stamps = saved.get("last_sent", {})
+                for k in self.sent:
+                    value = stamps.get(k) if isinstance(stamps, dict) else None
+                    self.last_sent[k] = value if type(value) is int else int(time.time())
             elif self.path.exists():
                 self.persist()
         allowed = {key(h, e) for h in opts.get("hosts", []) for e in opts.get("events", [])}
         self.pending = {k: t for k, t in self.pending.items() if k in allowed}
+        self.last_sent = {k: t for k, t in self.last_sent.items() if k in allowed}
         if self.sent - allowed:
             self.sent.intersection_update(allowed)
             self.persist()
 
     def finish(self):
         try:
-            dest, changes, error, wait = self.results.get_nowait()
+            dest, changes, entries, error, wait = self.results.get_nowait()
         except queue.Empty:
             return False
         self.inflight = False
+        if self.journal:
+            self.journal.delivered(entries, not error)
         if dest != self.destination:
             return False
         self.error = error
@@ -149,6 +165,7 @@ class SlackAlerts:
             for k, problem in changes.items():
                 if problem:
                     self.sent.add(k)
+                    self.last_sent[k] = int(time.time())
                 else:
                     self.sent.discard(k)
                 self.pending.pop(k, None)
@@ -158,28 +175,49 @@ class SlackAlerts:
     def observe(self, records, cfg):
         opts = cfg.get("slack", {})
         self.configure(opts)
+        if self.journal and self.journal.stopped:
+            stopped = {key(*pair) for pair in self.journal.stopped}
+            if self.sent.intersection(stopped):
+                self.sent.difference_update(stopped)
+                self.persist()
         if not self.destination or self.inflight:
             return
         now = time.monotonic()
-        changes, lines, pending = {}, [], {}
+        changes, lines, pending, entries = {}, [], {}, []
+        reminder = opts.get("reminder", 0) * 60
+        wall = int(time.time())
         removed = False
         for host, event, problem, detail in observations(records, cfg):
             if host not in opts.get("hosts", []) or event not in opts.get("events", []):
                 continue
             k = key(host, event)
-            if problem == (k in self.sent):
+            muted = self.journal and self.journal.muted(host)
+            if problem and (muted or (self.journal and (host, event) in self.journal.acked)):
                 continue
-            if problem:
+            if problem and k in self.sent:
+                if not reminder or wall - self.last_sent.get(k, wall) < reminder:
+                    continue
+                kind = "Rappel"
+            elif problem:
                 pending[k] = self.pending.get(k, now)
                 if now - pending[k] < opts.get("delay", 60):
                     continue
-            elif not opts.get("recovery", True):
+                kind = "Alerte"
+            elif k not in self.sent:
+                continue
+            elif muted or not opts.get("recovery", True):
                 self.sent.discard(k)
                 removed = True
                 continue
+            else:
+                kind = "Résolution"
             if len(lines) < 20:
                 changes[k] = problem
-                lines.append(message(host, event, problem, detail))
+                entries.append((host, event, kind))
+                line = message(host, event, problem, detail)
+                if kind == "Rappel":
+                    line = line.replace("Alerte", "Rappel", 1)
+                lines.append(line)
         self.pending = pending
         if removed:
             self.persist()
@@ -194,6 +232,6 @@ class SlackAlerts:
                 outcome = post(hook, text)
             except Exception:
                 outcome = ("Envoi Slack impossible.", 60)
-            self.results.put((dest, changes, *outcome))
+            self.results.put((dest, changes, entries, *outcome))
 
         threading.Thread(target=worker, daemon=True).start()

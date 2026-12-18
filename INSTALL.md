@@ -45,8 +45,8 @@ Si le script échoue, lire l'erreur et corriger avant de relancer. Le PC n'exéc
 ## Désinstallation
 Quitter le widget via l'icône de notification. Sur la VM, arrêter puis supprimer la tâche HermesMonitorCollector. Supprimer le raccourci de démarrage automatique puis le dossier Git. Les paramètres restent conservés dans %LOCALAPPDATA%\HermesMonitor.
 
-## Interface v0.5.5 (PySide6)
-Trois modes : hyperréduit (150 × 24 px par défaut, quatre compteurs colorés), bandeau texte et panneau permanent avec cartes filtrables. Les zéros sont grisés ; le point indique l'état des hôtes/collecte. Une activité non observable et les agents d'un hôte hors ligne sont classés Attention. Les dernières données sont conservées en mémoire pendant la session du widget, signalées obsolètes. Les paramètres graphiques sont configurables. Survol optionnel, clic pour filtrer, retour automatique optionnel. L'historique persistant et la détection de durée d'exécution ne sont pas inclus dans cette version.
+## Interface v0.5.6 (PySide6)
+Trois modes : hyperréduit (150 × 24 px par défaut, quatre compteurs colorés), bandeau texte et panneau permanent avec cartes filtrables. Les zéros sont grisés ; le point indique l'état des hôtes/collecte. Une activité non observable et les agents d'un hôte hors ligne sont classés Attention. Les dernières données sont conservées en mémoire pendant la session du widget, signalées obsolètes. Les paramètres graphiques sont configurables. Survol optionnel, clic pour filtrer, retour automatique optionnel. Le bouton **Incidents** ouvre le journal local. Le point de santé passe au rouge si un contrôle réseau échoue. Les compteurs restent dédiés aux agents et aux anomalies de console.
 
 ## Diagnostic de démarrage
 Si le widget ne s'affiche pas, exécuter `debug.bat` dans le dossier du dépôt. La console affiche les erreurs Python, contrairement à `launch.bat` qui lance pythonw.exe.
@@ -124,3 +124,35 @@ Cette fonction est facultative. Mettre à jour le widget du PC en 0.5.5 suffit p
 - Une alerte acceptée par Slack reste mémorisée jusqu’au rétablissement observé. Les autres contrôles d’une VM hors ligne ne sont pas déclarés rétablis. La notification de résolution est facultative. Un problème de même catégorie sur plusieurs profils est regroupé en une seule alerte.
 - L’URL est chiffrée avec DPAPI dans les paramètres du compte Windows. Le fichier local `slack-delivery.json` conserve des empreintes pour limiter les doublons après relance. Désactiver les envois ou remplacer l’URL réinitialise ce suivi.
 - En cas d’échec, le panneau permanent affiche une erreur. Les envois sont retentés aux collectes suivantes après temporisation si la situation persiste. Un incident entièrement survenu pendant une coupure Internet peut passer inaperçu. Une réponse réseau perdue après livraison peut entraîner un doublon. Le widget n’est pas une surveillance externe du PC lui-même.
+
+## Incidents et disponibilité en 0.5.6
+
+Le widget du PC tient un journal même quand Slack est désactivé. Les mesures commencent après la mise à jour. Aucun historique antérieur n’est reconstitué.
+
+1. Dans **Paramètres → Général**, cliquer sur **Vérifier les mises à jour** puis **Mettre à jour et redémarrer**. Le webhook enregistré et les sélections existantes sont conservés.
+2. Dans le panneau permanent, ouvrir **Incidents**. Depuis la zone de notification Windows, choisir **Incidents et maintenance**. Sélectionner la machine dans la liste du haut ou laisser **Toutes les machines**.
+3. Dans **Incidents**, sélectionner une ligne en cours puis **Acquitter**. Les rappels cessent pour cet incident, y compris après redémarrage du widget. La résolution peut toujours être annoncée si Slack avait accepté l’alerte initiale. Un nouvel incident du même type pourra déclencher une nouvelle alerte.
+4. Avant une intervention, sélectionner la VM, régler la durée de 1 à 1 440 minutes puis cliquer sur **Activer la maintenance**. Vérifier la sélection pour éviter de suspendre tout le parc. Les contrôles et les mesures continuent. Le widget suspend les notifications automatiques Windows et Slack des machines sélectionnées jusqu’à expiration ou **Terminer la maintenance**. Les tests manuels restent possibles. Un problème encore présent à la reprise suit les réglages de délai et de rappel.
+5. Pour recevoir des rappels, ouvrir **Paramètres → Notifications Slack**, régler **Intervalle des rappels** (par exemple 30 minutes), puis **Enregistrer**. La valeur initiale 0 les désactive. Le widget vérifie le délai lors de chaque collecte. Dans **Incidents → Envois Slack**, chaque ligne correspond à un événement ou à un test. Plusieurs événements peuvent partager un message. « Accepté » confirme la réception par Slack, sans garantir l’affichage sur le téléphone. Les tests apparaissent sous **PC local**.
+
+### Lire les mesures
+
+- Un incident correspond à une machine et une catégorie. Sa durée va du premier constat au rétablissement observé et inclut les éventuelles périodes sans mesure. Un collecteur inaccessible ne permet pas de déclarer ses autres incidents résolus. Si le contrôle est désactivé ou la machine retirée, la ligne indique « Suivi arrêté ».
+- **Disponibilité** mesure la part du temps observé pendant laquelle le PC obtient les données du collecteur ou réussit sa propre collecte locale. Un collecteur peut être joignable alors que le Gateway ou le DNS est en panne. La maintenance est incluse.
+- Chaque intervalle entre deux mesures est attribué au premier état observé. Les interruptions du widget, les redémarrages et les écarts supérieurs à la fréquence réglée plus 15 secondes sont exclus. Les colonnes **Mesuré** donnent le temps couvert sur 24 heures et 7 jours. Le tiret indique qu’il manque encore deux relevés consécutifs utilisables.
+- Le PC conserve dans `%LOCALAPPDATA%\HermesMonitor\incidents.sqlite3` les alias des machines, catégories, états et horodatages. Les incidents clos et envois sont conservés 90 jours, les mesures détaillées environ 8 jours. Les listes affichent jusqu’à 500 lignes avec priorité aux incidents en cours. Les identifiants, URL de webhook, messages d’erreur bruts et noms de tâches ne sont pas enregistrés dans ce journal. Utiliser un alias stable et unique par machine.
+
+### Activer Internet et DNS depuis le PC
+
+Les deux contrôles sont indépendants et désactivés à l’installation. Vérifier que les destinations sont autorisées sur le réseau de l’entreprise.
+
+1. Si la mise à jour distante est déjà activée, cliquer sur **Infrastructure → Mettre à jour** pour la VM et attendre **Collecteur v0.5.6**. Les anciens collecteurs restent compatibles avec le journal du PC. Ils ne proposent pas ces deux nouveaux contrôles.
+2. Cliquer sur **Administrer → Configuration**, cocher **Accès Internet** et **Résolution DNS**, puis **Appliquer au collecteur**. Pour le PC lui-même, les deux options LOCAL se trouvent dans **Paramètres → Général**.
+3. Lire les deux états dans le panneau ou dans **Administrer → Diagnostic et maintenance → Forcer un contrôle**. Pour les recevoir sur le téléphone, sélectionner aussi les événements **Accès Internet TCP en échec** et **Résolution DNS en échec** et la VM dans **Paramètres → Notifications Slack**. Vérifier que l’envoi est activé, puis enregistrer.
+
+| Contrôle | Ce qui est mesuré | Limite |
+| --- | --- | --- |
+| Internet (TCP) | Connexion TCP directe sur le port 443 de `1.1.1.1`, puis de `1.0.0.1` si nécessaire, sans résolution de nom ni envoi de contenu applicatif. | Un filtrage de ces adresses ou un proxy obligatoire peut faire échouer le contrôle alors que le navigateur fonctionne. |
+| DNS | Résolution système de `github.com`, puis de `slack.com` si nécessaire. Une réponse suffit. | Le cache local peut fournir la réponse. Le contrôle ne valide pas l’accès HTTPS aux deux services. |
+
+Si TCP fonctionne et que DNS échoue, vérifier en priorité la résolution de noms de la VM. Si les deux échouent, contrôler également la sortie réseau. Le widget du PC doit toujours pouvoir joindre Slack pour envoyer les notifications.
